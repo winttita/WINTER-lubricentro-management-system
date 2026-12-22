@@ -45,6 +45,9 @@ LAUNCHER_EXE = sys.executable if getattr(sys, "frozen", False) else __file__
 
 # Puerto de Streamlit (override con env LUBRICENTRO_PORT)
 STREAMLIT_PORT = int(os.environ.get("LUBRICENTRO_PORT", "8501"))
+# Solo se aceptan conexiones de la propia PC. Sin esto, Streamlit escucha en
+# todas las interfaces y cualquier equipo de la red puede abrir la app.
+STREAMLIT_ADDRESS = "127.0.0.1"
 BROWSER_WAIT_SECONDS = 30
 
 # --- Logging simple --------------------------------------------------------
@@ -298,13 +301,14 @@ def start_streamlit() -> int:
             return 1
     cmd = python_executable() + ["-X", "utf8", "-m", "streamlit", "run", entry,
                                  "--server.headless=true", "--browser.gatherUsageStats=false",
+                                 "--server.address", STREAMLIT_ADDRESS,
                                  "--server.port", str(STREAMLIT_PORT)]
     log("Iniciando: " + " ".join(cmd))
     proc = subprocess.Popen(cmd, cwd=ROOT)
     try:
         import webbrowser
-        if _wait_for_port("127.0.0.1", STREAMLIT_PORT):
-            webbrowser.open(f"http://localhost:{STREAMLIT_PORT}")
+        if _wait_for_port(STREAMLIT_ADDRESS, STREAMLIT_PORT):
+            webbrowser.open(f"http://{STREAMLIT_ADDRESS}:{STREAMLIT_PORT}")
         else:
             log(f"Streamlit no respondió en el puerto {STREAMLIT_PORT} tras {BROWSER_WAIT_SECONDS}s.")
     except Exception:
