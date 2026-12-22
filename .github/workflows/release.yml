@@ -10,7 +10,13 @@ permissions:
   issues: write
 
 jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   build-windows:
+    needs: tests
     runs-on: windows-latest
     steps:
       - name: Checkout code
@@ -171,8 +177,9 @@ jobs:
           Copy-Item requirements.txt $STAGE/ -ErrorAction Stop
           
           # Copy additional assets
-          Copy-Item style.py $STAGE/ -ErrorAction SilentlyContinue
-          Copy-Item tickets.py $STAGE/ -ErrorAction SilentlyContinue
+          Copy-Item style.py $STAGE/ -ErrorAction Stop
+          Copy-Item tickets.py $STAGE/ -ErrorAction Stop
+          Copy-Item fechas.py $STAGE/ -ErrorAction Stop
           Copy-Item lista_precios_pdf.py $STAGE/ -ErrorAction Stop
           Copy-Item build/icon.ico $STAGE/icon.ico -ErrorAction SilentlyContinue
           Copy-Item centro_automotor.png $STAGE/centro_automotor.png -ErrorAction Stop
@@ -234,6 +241,11 @@ jobs:
             exit 1
           }
           Get-ChildItem $TMP -Recurse | ForEach-Object { Write-Host "  $($_.FullName) - $($_.Length) bytes" }
+          # Abre cada pantalla con el Python y los archivos del propio paquete.
+          & "$TMP/runtime/python.exe" -X utf8 build/verify_package.py $TMP
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hay pantallas del paquete que no abren"
+          }
           Remove-Item -Recurse -Force $TMP
           Write-Host "ZIP verification complete"
 
