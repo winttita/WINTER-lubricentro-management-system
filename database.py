@@ -494,16 +494,20 @@ def backup_db():
     if os.path.exists(DB_NAME):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_path = os.path.join(BACKUP_DIR, f"lubricentro_backup_{timestamp}.db")
+        # Se escribe con otro nombre y se renombra al final: un corte de luz a
+        # mitad de la copia no deja un respaldo incompleto que parezca valido.
+        tmp_path = backup_path + ".tmp"
         # Usar la API de backup de SQLite para evitar copia de DB viva
         try:
             src = sqlite3.connect(DB_NAME)
-            dst = sqlite3.connect(backup_path)
+            dst = sqlite3.connect(tmp_path)
             src.backup(dst)
             dst.close()
             src.close()
         except Exception:
             # Fallback a shutil.copy2 si la API de backup falla
-            shutil.copy2(DB_NAME, backup_path)
+            shutil.copy2(DB_NAME, tmp_path)
+        os.replace(tmp_path, backup_path)
         return backup_path
     return None
 
@@ -522,6 +526,23 @@ def cleanup_old_backups(max_backups=10):
             os.remove(path)
         except OSError:
             pass
+
+
+def backup_diario():
+    """Crea un respaldo si todavia no hay uno de hoy y conserva los ultimos 30.
+
+    Streamlit vuelve a ejecutar app.py en cada interaccion: sin este control,
+    unos pocos clics reemplazan todos los respaldos anteriores.
+    Devuelve la ruta del respaldo creado, o None si ya existia el de hoy.
+    """
+    prefijo = f"lubricentro_backup_{datetime.now():%Y%m%d}_"
+    if os.path.isdir(BACKUP_DIR) and any(
+        f.startswith(prefijo) and f.endswith(".db") for f in os.listdir(BACKUP_DIR)
+    ):
+        return None
+    ruta = backup_db()
+    cleanup_old_backups(max_backups=30)
+    return ruta
 
 
 # --- Autenticación ---

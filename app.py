@@ -15,11 +15,9 @@ style.inject_global_css()
 
 db.init_db()
 
-# Backup automático al arrancar (silencioso: si falla, no bloquea la app).
-# cleanup_old_backups mantiene solo los últimos 10 backups.
+# Backup automático, uno por día (silencioso: si falla, no bloquea la app).
 try:
-    db.backup_db()
-    db.cleanup_old_backups()
+    db.backup_diario()
 except Exception:
     pass
 
