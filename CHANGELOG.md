@@ -5,6 +5,21 @@ Todas las versiones notables de este proyecto se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/),
 y este proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.5.7] - 2026-12-22
+
+### Corregido
+- Paquete de release: faltaba `fechas.py` y 7 de las 10 pantallas no abrían en la v0.5.6 (`.github/workflows/release.yml`, `build/build_windows.bat`)
+- Respaldos: cada interacción con la pantalla de inicio creaba uno y se perdían los anteriores; ahora se crea uno por día y se conservan los últimos 30 (`database.py:backup_diario`)
+- Respaldos: una copia interrumpida ya no deja un archivo incompleto con nombre válido (`database.py:backup_db`)
+- Compilación local: se quita la copia de `update_worker.py`, que ya no existe, y se agregan el logo, las fuentes y `lista_precios_pdf.py` (`build/build_windows.bat`)
+
+### Cambiado
+- Acceso: la aplicación instalada solo acepta conexiones desde la propia PC (`build/launcher.py:start_streamlit`)
+
+### Agregado
+- Verificación del paquete: antes de publicar se abre cada pantalla con los archivos y el Python del ZIP (`build/verify_package.py`)
+- Tests automáticos en cada pull request y antes de cada release (`.github/workflows/tests.yml`)
+
 ## [0.5.6] - 2026-08-01
 
 ### Agregado
