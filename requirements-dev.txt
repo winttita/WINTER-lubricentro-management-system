@@ -1,0 +1,4 @@
+# Lo que hace falta para correr las pruebas. No va en el paquete.
+-r requirements.txt
+pytest
+hypothesis

@@ -5,20 +5,47 @@ Todas las versiones notables de este proyecto se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/),
 y este proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
-## [0.5.7] - 2026-12-22
+## [0.6.0] - 2026-12-26
+
+### Agregado
+- Ventas: total en vivo, descuento, dinero recibido y vuelto (`pages/7_Ventas.py`)
+- Ventas y órdenes: anulación con motivo, que devuelve el stock y revierte el cobro (`database.py:anular_venta`, `database.py:anular_orden`)
+- Órdenes: método de pago, cobro posterior de las pendientes y registro en caja (`database.py:crear_orden`, `database.py:cobrar_orden`)
+- Caja: resumen por método de pago y diferencia al contar el efectivo (`pages/8_Caja.py`)
+- Configuración: usuarios, impresora, respaldos, restauración y copia a una carpeta externa (`pages/11_Configuracion.py`)
+- Compras: elección de precios con IVA, sin IVA o sin discriminar, y aviso cuando sube el costo (`pages/8_Compras.py`)
+- Productos: buscador y reactivación de productos desactivados (`pages/3_Productos.py`)
+- Verificación del paquete: antes de publicar se abre cada pantalla con los archivos y el Python del ZIP (`build/verify_package.py`)
+- Tests automáticos en cada pull request y antes de cada release, incluida una actualización real en Windows (`.github/workflows/tests.yml`, `build/probar_actualizacion.py`)
+
+### Cambiado
+- Actualización con un clic: se descarga, se instala y se vuelve a abrir sola. Si la versión nueva no arranca, vuelve la anterior (`updater.py:preparar_actualizacion`, `build/actualizador.py`)
+- Sesión: se conserva al recargar la página, junto con el carrito, durante 12 horas (`sesion.py`)
+- Acceso: hay que cambiar la contraseña inicial en el primer ingreso (`sesion.py`)
+- Acceso: la aplicación instalada solo acepta conexiones desde la propia PC (`build/launcher.py`)
+- Caja: solo el efectivo modifica el saldo; los pagos de cuenta corriente también se asientan (`database.py:_registrar_en_caja`)
+- Búsqueda de productos: ignora acentos y mayúsculas, y admite varias palabras (`database.py:buscar_productos_por_nombre`)
+- Dependencias con versión fija; las de pruebas pasan a `requirements-dev.txt`
 
 ### Corregido
 - Paquete de release: faltaba `fechas.py` y 7 de las 10 pantallas no abrían en la v0.5.6 (`.github/workflows/release.yml`, `build/build_windows.bat`)
+- Release: se cancela si el tag no coincide con `APP_VERSION` (`.github/workflows/release.yml`)
+- Launcher: ya no ejecuta pip en cada arranque, y abrirlo dos veces no inicia otra copia (`build/launcher.py`)
+- Ventas: quitar un producto borraba otro y el carrito se perdía al cambiar de pantalla (`pages/7_Ventas.py`)
+- Órdenes: el precio no seguía al producto elegido y quedaban productos cargados sin querer (`pages/4_Ordenes.py`)
+- Productos: el botón de código F producía un error (`pages/3_Productos.py`)
+- Reportes: el total repetía cada venta por cada producto vendido (`pages/9_Reportes.py`)
+- Reportes e historial: las ventas de la noche figuraban en el día siguiente (`database.py:_filtro_fechas`)
+- Cuenta corriente: los pendientes no coincidían con el saldo, y un cliente desactivado no podía pagar (`database.py:get_ventas_pendientes_cc`)
+- Clientes con el mismo nombre: se confundían al elegirlos (`style.py:etiquetas_clientes`)
+- Stock: el formulario de ajuste conservaba el stock del producto anterior (`pages/1_Stock.py`)
 - Respaldos: cada interacción con la pantalla de inicio creaba uno y se perdían los anteriores; ahora se crea uno por día y se conservan los últimos 30 (`database.py:backup_diario`)
 - Respaldos: una copia interrumpida ya no deja un archivo incompleto con nombre válido (`database.py:backup_db`)
-- Compilación local: se quita la copia de `update_worker.py`, que ya no existe, y se agregan el logo, las fuentes y `lista_precios_pdf.py` (`build/build_windows.bat`)
+- Impresora: la elección se perdía al cerrar la app (`tickets.py:impresora_configurada`)
 
-### Cambiado
-- Acceso: la aplicación instalada solo acepta conexiones desde la propia PC (`build/launcher.py:start_streamlit`)
-
-### Agregado
-- Verificación del paquete: antes de publicar se abre cada pantalla con los archivos y el Python del ZIP (`build/verify_package.py`)
-- Tests automáticos en cada pull request y antes de cada release (`.github/workflows/tests.yml`)
+### Removido
+- Ventas: facturas A, B y C. Eran simuladas, sin CAE. Las emitidas se pueden reimprimir con la leyenda "Documento no válido como factura" (`tickets.py:generar_comprobante_texto`)
+- `update.bat` y el mecanismo de actualización anterior
 
 ## [0.5.6] - 2026-08-01
 

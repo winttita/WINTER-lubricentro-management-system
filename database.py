@@ -3,10 +3,12 @@ import os
 import sys
 import logging
 import math
-from datetime import datetime
+import json
+from datetime import datetime, timedelta
 import shutil
 import hashlib
 import secrets
+import unicodedata
 
 # Adapter for datetime -> ISO 8081 string to avoid deprecation warning in Python 3.12+
 sqlite3.register_adapter(datetime, lambda val: val.isoformat())
@@ -94,6 +96,24 @@ TIPOS_COMPROBANTE_VALIDOS = {'factura_a', 'factura_b', 'factura_c', 'ticket'}
 # Métodos de pago válidos.
 METODOS_PAGO_VALIDOS = {'efectivo', 'tarjeta', 'transferencia', 'cuenta_corriente'}
 
+# Métodos en los que entra dinero en el momento. Solo el efectivo cambia el saldo de caja.
+METODOS_COBRO = ('efectivo', 'tarjeta', 'transferencia')
+
+# Una orden puede quedar pendiente y cobrarse al entregar el vehículo.
+ORDEN_PENDIENTE = 'pendiente'
+
+ROLES_VALIDOS = ('admin', 'supervisor', 'operador')
+
+# Clave del usuario admin inicial. Es pública: la app obliga a cambiarla.
+PASSWORD_INICIAL = "winter1234"
+PASSWORD_LARGO_MINIMO = 6
+
+DURACION_SESION = timedelta(hours=12)
+
+TIPOS_MOVIMIENTO_CAJA = (
+    'apertura', 'cierre', 'ajuste', 'ingreso_venta', 'cobro_orden', 'cobro_cc', 'anulacion',
+)
+
 def _num_finito(valor):
     """Valida que valor sea un numero finito (rechaza NaN, Inf y no numericos)."""
     try:
@@ -101,16 +121,108 @@ def _num_finito(valor):
     except (ValueError, TypeError):
         return False
 
+def normalizar_texto(texto):
+    """Devuelve el texto en minúsculas y sin acentos, para comparar búsquedas."""
+    if texto is None:
+        return ""
+    descompuesto = unicodedata.normalize("NFKD", str(texto))
+    return "".join(c for c in descompuesto if not unicodedata.combining(c)).casefold().strip()
+
+
 def get_connection():
     conn = sqlite3.connect(DB_NAME)
+    conn.create_function("norm", 1, normalizar_texto, deterministic=True)
     # Enable foreign key constraints
     conn.execute("PRAGMA foreign_keys = ON")
     # Configurar busy_timeout para evitar "database is locked" bajo concurrencia
     conn.execute("PRAGMA busy_timeout = 10000")
     return conn
 
+def _version_esquema():
+    """Versión del esquema de la base actual, o None si la base está vacía."""
+    if not os.path.exists(DB_NAME) or os.path.getsize(DB_NAME) == 0:
+        return None
+    conn = get_connection()
+    try:
+        tablas = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if 'productos' not in tablas:
+            return None
+        if '_schema_version' not in tablas:
+            return 0
+        return conn.execute("SELECT MAX(version) FROM _schema_version").fetchone()[0] or 0
+    finally:
+        conn.close()
+
+
+def _agregar_columnas(conn, tabla, columnas):
+    """Agrega a una tabla las columnas que todavía no tiene."""
+    existentes = {r[1] for r in conn.execute(f"PRAGMA table_info({tabla})")}
+    for nombre, definicion in columnas.items():
+        if nombre not in existentes:
+            conn.execute(f"ALTER TABLE {tabla} ADD COLUMN {nombre} {definicion}")
+    conn.commit()
+
+
+def _migrar_movimientos_caja(conn):
+    """Agrega metodo_pago y los tipos nuevos. SQLite no permite cambiar un CHECK:
+    hay que recrear la tabla. Todo ocurre en una transacción."""
+    columnas = {r[1] for r in conn.execute("PRAGMA table_info(movimientos_caja)")}
+    if 'metodo_pago' in columnas:
+        return
+    conn.commit()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("ALTER TABLE movimientos_caja RENAME TO movimientos_caja_old")
+        conn.execute(_SQL_MOVIMIENTOS_CAJA)
+        conn.execute("""
+            INSERT INTO movimientos_caja (id, caja_id, tipo, monto, saldo_anterior, saldo_nuevo,
+                                          observacion, creado_en, usuario_id)
+            SELECT id, caja_id, tipo, monto, saldo_anterior, saldo_nuevo,
+                   observacion, creado_en, usuario_id
+            FROM movimientos_caja_old
+        """)
+        conn.execute("DROP TABLE movimientos_caja_old")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+_SQL_MOVIMIENTOS_CAJA = f"""
+    CREATE TABLE IF NOT EXISTS movimientos_caja (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        caja_id INTEGER NOT NULL,
+        tipo TEXT NOT NULL CHECK(tipo IN ({', '.join(repr(t) for t in TIPOS_MOVIMIENTO_CAJA)})),
+        monto REAL NOT NULL,
+        saldo_anterior REAL NOT NULL,
+        saldo_nuevo REAL NOT NULL,
+        observacion TEXT,
+        creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        usuario_id INTEGER NOT NULL,
+        metodo_pago TEXT,
+        FOREIGN KEY (caja_id) REFERENCES caja(id),
+        FOREIGN KEY (usuario_id) REFERENCES usuarios(id)
+    )
+"""
+
+VERSION_ESQUEMA = 3
+
+_esquema_listo = set()
+
+
+def asegurar_esquema():
+    """Ejecuta init_db una sola vez por proceso y por base."""
+    if DB_NAME not in _esquema_listo:
+        init_db()
+        _esquema_listo.add(DB_NAME)
+
+
 def init_db():
     _migrate_legacy_db_location()
+    version_previa = _version_esquema()
+    if version_previa is not None and version_previa < VERSION_ESQUEMA:
+        # La base ya tiene datos y se va a migrar: guardar una copia antes.
+        backup_db()
     conn = get_connection()
     cursor = conn.cursor()
     
@@ -397,10 +509,9 @@ def init_db():
     conn.commit()
 
     # Seed: usuario admin por defecto (si no existe ninguno)
-    # Contraseña predefinida: admin / winter1234 (hash SHA-256).
     exists = conn.execute("SELECT COUNT(*) FROM usuarios").fetchone()[0]
     if exists == 0:
-        hashed = hash_password("winter1234")
+        hashed = hash_password(PASSWORD_INICIAL)
         conn.execute("""
             INSERT INTO usuarios (username, password_hash, nombre, rol)
             VALUES (?, ?, ?, ?)
@@ -452,25 +563,48 @@ def init_db():
         );
     """)
 
-    # Nueva tabla movimientos_caja para registrar movimientos de caja
+    # Movimientos de caja
+    cursor.execute(_SQL_MOVIMIENTOS_CAJA)
+    _migrar_movimientos_caja(conn)
+
+    # Anulaciones, descuentos y cobro de órdenes
+    _agregar_columnas(conn, "ventas", {
+        "estado": "TEXT NOT NULL DEFAULT 'confirmada'",
+        "descuento": "REAL NOT NULL DEFAULT 0",
+        "motivo_anulacion": "TEXT",
+    })
+    _agregar_columnas(conn, "ordenes_servicio", {
+        "metodo_pago": "TEXT",
+        "estado": "TEXT NOT NULL DEFAULT 'confirmada'",
+        "motivo_anulacion": "TEXT",
+        "usuario_id": "INTEGER REFERENCES usuarios(id)",
+    })
+    _agregar_columnas(conn, "cuenta_corriente", {
+        "orden_id": "INTEGER REFERENCES ordenes_servicio(id)",
+    })
+
+    # Configuración de la instalación (impresora, carpeta de respaldo)
     cursor.execute("""
-        CREATE TABLE IF NOT EXISTS movimientos_caja (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            caja_id INTEGER NOT NULL,
-            tipo TEXT NOT NULL CHECK(tipo IN ('apertura', 'cierre', 'ajuste', 'ingreso_venta')),
-            monto REAL NOT NULL,
-            saldo_anterior REAL NOT NULL,
-            saldo_nuevo REAL NOT NULL,
-            observacion TEXT,
-            creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        CREATE TABLE IF NOT EXISTS configuracion (
+            clave TEXT PRIMARY KEY,
+            valor TEXT
+        )
+    """)
+
+    # Sesiones abiertas: permiten recuperar usuario y carrito al recargar la página
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS sesiones (
+            token_hash TEXT PRIMARY KEY,
             usuario_id INTEGER NOT NULL,
-            FOREIGN KEY (caja_id) REFERENCES caja(id),
+            expira_en TIMESTAMP NOT NULL,
+            carrito TEXT,
             FOREIGN KEY (usuario_id) REFERENCES usuarios(id)
-        );
+        )
     """)
 
     # Schema versioning: tabla de control para migraciones futuras.
-    # Version 2 = schema actual (todas las tablas + migraciones ALTER arriba + tabla caja y movimientos_caja).
+    # Version 2 = caja y movimientos_caja.
+    # Version 3 = anulaciones, descuentos, cobro de ordenes, configuracion y sesiones.
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS _schema_version (
             version INTEGER PRIMARY KEY,
@@ -478,12 +612,12 @@ def init_db():
         )
     """)
     row = conn.execute("SELECT MAX(version) FROM _schema_version").fetchone()
-    if not row or row[0] is None:
-        conn.execute("INSERT INTO _schema_version (version) VALUES (2)")
-        conn.commit()
-    elif row[0] < 2:
-        conn.execute("UPDATE _schema_version SET version = 2, applied_at = CURRENT_TIMESTAMP")
-        conn.commit()
+    if row[0] is None:
+        conn.execute("INSERT INTO _schema_version (version) VALUES (?)", (VERSION_ESQUEMA,))
+    elif row[0] < VERSION_ESQUEMA:
+        conn.execute("UPDATE _schema_version SET version = ?, applied_at = CURRENT_TIMESTAMP",
+                     (VERSION_ESQUEMA,))
+    conn.commit()
 
     conn.close()
 
@@ -533,16 +667,113 @@ def backup_diario():
 
     Streamlit vuelve a ejecutar app.py en cada interaccion: sin este control,
     unos pocos clics reemplazan todos los respaldos anteriores.
+    Si hay una carpeta externa configurada, copia ahi el respaldo del dia.
     Devuelve la ruta del respaldo creado, o None si ya existia el de hoy.
     """
     prefijo = f"lubricentro_backup_{datetime.now():%Y%m%d}_"
-    if os.path.isdir(BACKUP_DIR) and any(
-        f.startswith(prefijo) and f.endswith(".db") for f in os.listdir(BACKUP_DIR)
-    ):
-        return None
-    ruta = backup_db()
-    cleanup_old_backups(max_backups=30)
+    de_hoy = [b["nombre"] for b in listar_backups() if b["nombre"].startswith(prefijo)]
+    ruta = None
+    if not de_hoy:
+        ruta = backup_db()
+        cleanup_old_backups(max_backups=30)
+        if ruta:
+            de_hoy = [os.path.basename(ruta)]
+    if de_hoy:
+        copiar_backup_externo(de_hoy[0])
     return ruta
+
+
+def listar_backups():
+    """Respaldos disponibles, del mas nuevo al mas viejo."""
+    if not os.path.isdir(BACKUP_DIR):
+        return []
+    respaldos = []
+    for nombre in os.listdir(BACKUP_DIR):
+        if nombre.startswith("lubricentro_backup_") and nombre.endswith(".db"):
+            info = os.stat(os.path.join(BACKUP_DIR, nombre))
+            respaldos.append({
+                "nombre": nombre,
+                "fecha": datetime.fromtimestamp(info.st_mtime),
+                "bytes": info.st_size,
+            })
+    return sorted(respaldos, key=lambda b: (b["fecha"], b["nombre"]), reverse=True)
+
+
+def copiar_backup_externo(nombre):
+    """Copia un respaldo a la carpeta externa configurada, si no esta ya.
+
+    Devuelve None si no hay carpeta configurada, True si la copia esta y False
+    si no se pudo copiar (por ejemplo, un pendrive desconectado).
+    """
+    carpeta = get_config("carpeta_respaldo")
+    if not carpeta:
+        return None
+    destino = os.path.join(carpeta, nombre)
+    try:
+        if not os.path.isdir(carpeta):
+            return False
+        if not os.path.exists(destino):
+            shutil.copy2(os.path.join(BACKUP_DIR, nombre), destino + ".tmp")
+            os.replace(destino + ".tmp", destino)
+        return True
+    except OSError as e:
+        logging.warning("No se pudo copiar el respaldo a %s: %s", carpeta, e)
+        return False
+
+
+def restaurar_backup(nombre):
+    """Reemplaza la base actual por un respaldo. Antes guarda una copia de la actual.
+
+    Devuelve (ok, error).
+    """
+    if nombre not in {b["nombre"] for b in listar_backups()}:
+        return False, "El respaldo no existe"
+    origen = os.path.join(BACKUP_DIR, nombre)
+    try:
+        src = sqlite3.connect(origen)
+        try:
+            if src.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                return False, "El respaldo está dañado"
+            tablas = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if not {"productos", "ventas", "usuarios"} <= tablas:
+                return False, "El archivo no es un respaldo del sistema"
+            backup_db()
+            dst = sqlite3.connect(DB_NAME)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        init_db()
+        return True, None
+    except (sqlite3.Error, OSError) as e:
+        return False, f"No se pudo restaurar: {e}"
+
+
+# --- Configuración ---
+
+def get_config(clave, defecto=None):
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT valor FROM configuracion WHERE clave = ?", (clave,)).fetchone()
+        return row[0] if row and row[0] else defecto
+    except sqlite3.OperationalError:
+        return defecto  # la tabla todavía no existe
+    finally:
+        conn.close()
+
+
+def set_config(clave, valor):
+    conn = get_connection()
+    try:
+        conn.execute("""
+            INSERT INTO configuracion (clave, valor) VALUES (?, ?)
+            ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor
+        """, (clave, valor))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # --- Autenticación ---
@@ -632,7 +863,7 @@ def verificar_login(username: str, password: str):
 
 def cambiar_password(user_id: int, new_password: str) -> bool:
     """
-    Actualiza la contraseña de un usuario.
+    Actualiza la contraseña de un usuario y cierra sus sesiones guardadas.
     
     Devuelve True si se actualizó correctamente, False si el usuario no existe.
     """
@@ -645,11 +876,157 @@ def cambiar_password(user_id: int, new_password: str) -> bool:
             "UPDATE usuarios SET password_hash = ? WHERE id = ?",
             (hashed, user_id)
         )
+        conn.execute("DELETE FROM sesiones WHERE usuario_id = ?", (user_id,))
         conn.commit()
         return cur.rowcount > 0
     except sqlite3.Error:
         conn.rollback()
         return False
+    finally:
+        conn.close()
+
+
+def validar_password_nueva(password):
+    """Devuelve el motivo por el que una contraseña no sirve, o None si es válida."""
+    if len(password or "") < PASSWORD_LARGO_MINIMO:
+        return f"La contraseña debe tener al menos {PASSWORD_LARGO_MINIMO} caracteres."
+    if password == PASSWORD_INICIAL:
+        return "Esa es la contraseña inicial del sistema y es pública. Elegí otra."
+    return None
+
+
+# --- Usuarios ---
+
+def get_usuarios():
+    """Devuelve tuplas (id, username, nombre, rol, activo)."""
+    conn = get_connection()
+    try:
+        return conn.execute(
+            "SELECT id, username, nombre, rol, activo FROM usuarios ORDER BY nombre"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def crear_usuario(username, password, nombre, rol):
+    """Crea un usuario. Devuelve (ok, error)."""
+    username = (username or "").strip()
+    nombre = (nombre or "").strip()
+    if not username or not nombre:
+        return False, "Usuario y nombre son obligatorios."
+    if rol not in ROLES_VALIDOS:
+        return False, "Rol inválido."
+    motivo = validar_password_nueva(password)
+    if motivo:
+        return False, motivo
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO usuarios (username, password_hash, nombre, rol) VALUES (?, ?, ?, ?)",
+            (username, hash_password(password), nombre, rol)
+        )
+        conn.commit()
+        return True, None
+    except sqlite3.IntegrityError:
+        return False, "Ya existe un usuario con ese nombre de acceso."
+    finally:
+        conn.close()
+
+
+def actualizar_usuario(user_id, nombre, rol, activo):
+    """Cambia nombre, rol y estado. Devuelve (ok, error).
+    No permite quedarse sin ningún administrador activo."""
+    nombre = (nombre or "").strip()
+    if not nombre:
+        return False, "El nombre es obligatorio."
+    if rol not in ROLES_VALIDOS:
+        return False, "Rol inválido."
+    conn = get_connection()
+    try:
+        if rol != "admin" or not activo:
+            otros = conn.execute(
+                "SELECT COUNT(*) FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id <> ?",
+                (user_id,)
+            ).fetchone()[0]
+            if otros == 0:
+                return False, "Tiene que quedar al menos un administrador activo."
+        cur = conn.execute(
+            "UPDATE usuarios SET nombre = ?, rol = ?, activo = ? WHERE id = ?",
+            (nombre, rol, 1 if activo else 0, user_id)
+        )
+        if not activo:
+            conn.execute("DELETE FROM sesiones WHERE usuario_id = ?", (user_id,))
+        conn.commit()
+        return (True, None) if cur.rowcount else (False, "El usuario no existe.")
+    finally:
+        conn.close()
+
+
+# --- Sesiones ---
+
+def _hash_token(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def crear_sesion(usuario_id):
+    """Abre una sesión y devuelve su token. En la base solo se guarda el hash."""
+    token = secrets.token_urlsafe(32)
+    ahora = datetime.now()
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM sesiones WHERE expira_en < ?", (ahora,))
+        conn.execute(
+            "INSERT INTO sesiones (token_hash, usuario_id, expira_en) VALUES (?, ?, ?)",
+            (_hash_token(token), usuario_id, ahora + DURACION_SESION)
+        )
+        conn.commit()
+        return token
+    finally:
+        conn.close()
+
+
+def obtener_sesion(token):
+    """Devuelve usuario y carrito de una sesión vigente, o None."""
+    if not token or not isinstance(token, str):
+        return None
+    conn = get_connection()
+    try:
+        row = conn.execute("""
+            SELECT u.id, u.username, u.nombre, u.rol, s.carrito
+            FROM sesiones s
+            JOIN usuarios u ON s.usuario_id = u.id
+            WHERE s.token_hash = ? AND s.expira_en >= ? AND u.activo = 1
+        """, (_hash_token(token), datetime.now())).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return {
+        "user_id": row[0], "username": row[1], "nombre": row[2], "rol": row[3],
+        "carrito": json.loads(row[4]) if row[4] else [],
+    }
+
+
+def guardar_carrito(token, items):
+    """Guarda el carrito de ventas en la sesión para recuperarlo al recargar."""
+    if not token:
+        return
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE sesiones SET carrito = ? WHERE token_hash = ?",
+                     (json.dumps(items), _hash_token(token)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def cerrar_sesion(token):
+    if not token:
+        return
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM sesiones WHERE token_hash = ?", (_hash_token(token),))
+        conn.commit()
     finally:
         conn.close()
 
@@ -841,17 +1218,165 @@ def add_servicio(nombre, precio):
     return True
 
 # --- Funciones de Ordenes de Servicio ---
-def get_ordenes(limit=10):
+def get_ordenes(limit=10, estado_pago=None):
+    """Órdenes, de la más nueva a la más vieja. estado_pago='pendiente' trae solo
+    las que falta cobrar."""
     conn = get_connection()
-    ordenes = conn.execute("""SELECT o.id, o.fecha, o.total_productos, o.total_servicios, o.total_final,
-                                   c.nombre as cliente_nombre, v.patente as vehiculo_patente
-                            FROM ordenes_servicio o
-                            LEFT JOIN clientes c ON o.cliente_id = c.id
-                            LEFT JOIN vehiculos v ON o.vehiculo_id = v.id
-                            ORDER BY o.fecha DESC
-                            LIMIT ?""", (limit,)).fetchall()
+    query = """SELECT o.id, o.fecha, o.total_productos, o.total_servicios, o.total_final,
+                      c.nombre as cliente_nombre, v.patente as vehiculo_patente,
+                      o.metodo_pago, o.estado
+               FROM ordenes_servicio o
+               LEFT JOIN clientes c ON o.cliente_id = c.id
+               LEFT JOIN vehiculos v ON o.vehiculo_id = v.id"""
+    params = []
+    if estado_pago:
+        query += " WHERE o.metodo_pago = ? AND o.estado = 'confirmada'"
+        params.append(estado_pago)
+    ordenes = conn.execute(query + " ORDER BY o.fecha DESC, o.id DESC LIMIT ?", (*params, limit)).fetchall()
     conn.close()
     return ordenes
+
+
+def _registrar_cobro_orden(conn, orden_id, cliente_id, total, metodo_pago, usuario_id):
+    """Asienta el cobro de una orden en caja o en cuenta corriente."""
+    if metodo_pago == 'cuenta_corriente':
+        _registrar_mov_cc(conn, cliente_id, total, 'orden', metodo_pago, usuario_id, orden_id=orden_id)
+    else:
+        _registrar_en_caja(conn, 'cobro_orden', total, metodo_pago, f'Orden #{orden_id}', usuario_id)
+
+
+def crear_orden(cliente_id, vehiculo_id, servicios, productos, metodo_pago, usuario_id):
+    """Crea una orden completa en una sola transacción: detalle, stock y cobro.
+
+    servicios: lista de dicts {servicio_id, cantidad}
+    productos: lista de dicts {producto_id, cantidad, precio_unitario}
+    metodo_pago: uno de METODOS_PAGO_VALIDOS o ORDEN_PENDIENTE
+    Devuelve (orden_id, error). Si algo falla no queda nada guardado.
+    """
+    if not servicios and not productos:
+        return None, "La orden no puede estar vacía."
+    if metodo_pago not in METODOS_PAGO_VALIDOS and metodo_pago != ORDEN_PENDIENTE:
+        return None, f"Método de pago inválido: {metodo_pago}"
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute("""
+            INSERT INTO ordenes_servicio (fecha, cliente_id, vehiculo_id, total_productos,
+                                          total_servicios, total_final, metodo_pago, usuario_id)
+            VALUES (?, ?, ?, 0, 0, 0, ?, ?)
+        """, (datetime.now(), cliente_id, vehiculo_id, metodo_pago, usuario_id))
+        orden_id = cursor.lastrowid
+
+        total_servicios = 0.0
+        for item in servicios:
+            fila = conn.execute("SELECT nombre, precio FROM servicios WHERE id = ?",
+                                (item['servicio_id'],)).fetchone()
+            cantidad = item['cantidad']
+            if fila is None:
+                raise ValueError("Uno de los servicios ya no existe.")
+            if not _num_finito(cantidad) or float(cantidad) <= 0:
+                raise ValueError(f"Cantidad inválida para {fila[0]}.")
+            conn.execute("""
+                INSERT INTO orden_detalle (orden_id, servicio_id, cantidad, precio_unitario)
+                VALUES (?, ?, ?, ?)
+            """, (orden_id, item['servicio_id'], float(cantidad), fila[1]))
+            total_servicios += round(float(cantidad) * fila[1], 2)
+
+        total_productos = 0.0
+        for item in productos:
+            fila = conn.execute(
+                "SELECT nombre, tipo_unidad, stock_actual FROM productos WHERE id = ? AND activo = 1",
+                (item['producto_id'],)).fetchone()
+            cantidad, precio = item['cantidad'], item['precio_unitario']
+            if fila is None:
+                raise ValueError("Uno de los productos ya no está disponible.")
+            nombre, tipo_unidad, stock = fila
+            if not _num_finito(cantidad) or float(cantidad) <= 0:
+                raise ValueError(f"Cantidad inválida para {nombre}.")
+            if not _num_finito(precio) or float(precio) < 0:
+                raise ValueError(f"Precio inválido para {nombre}.")
+            cantidad, precio = float(cantidad), float(precio)
+            if tipo_unidad == 'Entero' and not cantidad.is_integer():
+                raise ValueError(f"{nombre} se vende por unidad entera.")
+            conn.execute("""
+                INSERT INTO orden_detalle (orden_id, producto_id, cantidad, precio_unitario)
+                VALUES (?, ?, ?, ?)
+            """, (orden_id, item['producto_id'], cantidad, precio))
+            if not add_movimiento(item['producto_id'], 'uso_interno', cantidad,
+                                  f'Uso en orden de servicio #{orden_id}', conn=conn):
+                raise ValueError(f"Stock insuficiente de {nombre}: hay {stock:g}.")
+            total_productos += round(cantidad * precio, 2)
+
+        total = round(total_servicios + total_productos, 2)
+        conn.execute("""
+            UPDATE ordenes_servicio SET total_productos = ?, total_servicios = ?, total_final = ?
+            WHERE id = ?
+        """, (round(total_productos, 2), round(total_servicios, 2), total, orden_id))
+        if metodo_pago != ORDEN_PENDIENTE:
+            _registrar_cobro_orden(conn, orden_id, cliente_id, total, metodo_pago, usuario_id)
+        conn.commit()
+        return orden_id, None
+    except ValueError as e:
+        conn.rollback()
+        return None, str(e)
+    except sqlite3.Error as e:
+        conn.rollback()
+        return None, f"Error al crear la orden: {e}"
+    finally:
+        conn.close()
+
+
+def cobrar_orden(orden_id, metodo_pago, usuario_id):
+    """Cobra una orden pendiente. Devuelve (ok, error)."""
+    if metodo_pago not in METODOS_PAGO_VALIDOS:
+        return False, f"Método de pago inválido: {metodo_pago}"
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        fila = conn.execute(
+            "SELECT cliente_id, total_final, metodo_pago, estado FROM ordenes_servicio WHERE id = ?",
+            (orden_id,)).fetchone()
+        if fila is None or fila[3] == 'anulada' or fila[2] != ORDEN_PENDIENTE:
+            return False, "La orden no está pendiente de cobro."
+        conn.execute("UPDATE ordenes_servicio SET metodo_pago = ? WHERE id = ?", (metodo_pago, orden_id))
+        _registrar_cobro_orden(conn, orden_id, fila[0], fila[1], metodo_pago, usuario_id)
+        conn.commit()
+        return True, None
+    except sqlite3.Error as e:
+        conn.rollback()
+        return False, f"Error al cobrar la orden: {e}"
+    finally:
+        conn.close()
+
+
+def anular_orden(orden_id, motivo, usuario_id):
+    """Anula una orden: devuelve el stock y revierte el cobro. Devuelve (ok, error)."""
+    if not motivo or not motivo.strip():
+        return False, "El motivo es obligatorio."
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        fila = conn.execute(
+            "SELECT cliente_id, total_final, metodo_pago, estado FROM ordenes_servicio WHERE id = ?",
+            (orden_id,)).fetchone()
+        if fila is None or fila[3] == 'anulada':
+            return False, "La orden no existe o ya está anulada."
+        items = conn.execute("""
+            SELECT producto_id, cantidad FROM orden_detalle
+            WHERE orden_id = ? AND producto_id IS NOT NULL
+        """, (orden_id,)).fetchall()
+        _revertir_operacion(conn, f'Anulación orden #{orden_id}', items, fila[0], fila[1], fila[2],
+                            usuario_id, orden_id=orden_id)
+        conn.execute("UPDATE ordenes_servicio SET estado = 'anulada', motivo_anulacion = ? WHERE id = ?",
+                     (motivo.strip(), orden_id))
+        conn.commit()
+        return True, None
+    except sqlite3.Error as e:
+        conn.rollback()
+        return False, f"Error al anular la orden: {e}"
+    finally:
+        conn.close()
+
 
 def add_orden_servicio(cliente_id, vehiculo_id, fecha=None):
     if fecha is None:
@@ -1009,34 +1534,64 @@ def buscar_producto_por_codigo(codigo):
 
 
 def buscar_productos_por_nombre(termino):
-    """Busca productos activos cuyo nombre contiene el termino (sin distinguir mayusculas)."""
-    if not termino:
+    """Busca productos activos cuyo nombre contiene todas las palabras del termino
+    (sin distinguir mayusculas ni acentos)."""
+    palabras = normalizar_texto(termino).split()
+    if not palabras:
         return []
     conn = get_connection()
     try:
-        return conn.execute("""
+        condicion = " AND ".join("instr(norm(p.nombre), ?) > 0" for _ in palabras)
+        return conn.execute(f"""
             SELECT p.*, c.nombre as categoria_nombre, prov.nombre as proveedor_nombre
             FROM productos p
             LEFT JOIN categorias c ON p.categoria_id = c.id
             LEFT JOIN proveedores prov ON p.proveedor_id = prov.id
-            WHERE p.activo = 1 AND p.nombre LIKE ? COLLATE NOCASE
+            WHERE p.activo = 1 AND {condicion}
             ORDER BY p.nombre
-        """, (f"%{termino.strip()}%",)).fetchall()
+        """, palabras).fetchall()
     finally:
         conn.close()
 
 
 def resolver_producto(termino):
-    """Resuelve un termino de busqueda: primero codigo de barras exacto, luego nombre exacto."""
+    """Resuelve un termino a un unico producto: codigo de barras exacto, nombre
+    exacto o unica coincidencia parcial. Devuelve None si es ambiguo."""
     if not termino or not str(termino).strip():
         return None
     p = buscar_producto_por_codigo(termino)
     if p:
         return p
     coincidencias = buscar_productos_por_nombre(termino)
-    if len(coincidencias) == 1:
-        return coincidencias[0]
+    buscado = normalizar_texto(termino)
+    exactas = [c for c in coincidencias if normalizar_texto(c[2]) == buscado]
+    for candidatos in (exactas, coincidencias):
+        if len(candidatos) == 1:
+            return candidatos[0]
     return None
+
+
+def get_productos_inactivos():
+    """Devuelve tuplas (id, codigo_barras, nombre, stock_actual)."""
+    conn = get_connection()
+    try:
+        return conn.execute("""
+            SELECT id, codigo_barras, nombre, stock_actual FROM productos
+            WHERE activo = 0 ORDER BY nombre
+        """).fetchall()
+    finally:
+        conn.close()
+
+
+def set_producto_activo(producto_id, activo):
+    conn = get_connection()
+    try:
+        cur = conn.execute("UPDATE productos SET activo = ? WHERE id = ?",
+                           (1 if activo else 0, producto_id))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
 
 
 def add_producto(codigo_barras, nombre, descripcion, categoria_id, proveedor_id, tipo_unidad, stock_minimo, precio_costo, precio_venta, stock_inicial=0):
@@ -1099,40 +1654,8 @@ def proximo_codigo_fraccionado():
         conn.close()
 
 # --- Funciones de Reportes ---
-def get_reporte_ventas(fecha_desde=None, fecha_hasta=None):
-    """Reporte de ventas: ordenes de servicio y movimientos de venta en un rango de fechas.
-    Devuelve tuplas (fecha, tipo, concepto, cantidad, monto)."""
-    conn = get_connection()
-    try:
-        query_ordenes = """SELECT o.fecha, 'Orden de Servicio' as tipo, c.nombre as concepto, 1 as cantidad, o.total_final as monto
-                          FROM ordenes_servicio o
-                          LEFT JOIN clientes c ON o.cliente_id = c.id
-                          WHERE 1=1"""
-        params = []
-        if fecha_desde:
-            query_ordenes += " AND date(o.fecha) >= date(?)"
-            params.append(fecha_desde)
-        if fecha_hasta:
-            query_ordenes += " AND date(o.fecha) <= date(?)"
-            params.append(fecha_hasta)
-        query_ordenes += " ORDER BY o.fecha DESC"
-        ordenes = conn.execute(query_ordenes, params).fetchall()
 
-        query_movs = """SELECT m.fecha, 'Venta (stock)' as tipo, p.nombre as concepto, m.cantidad, (m.cantidad * p.precio_venta) as monto
-                       FROM movimientos_stock m
-                       JOIN productos p ON m.producto_id = p.id
-                       WHERE m.tipo = 'venta'"""
-        params2 = []
-        if fecha_desde:
-            query_movs += " AND date(m.fecha) >= date(?)"
-            params2.append(fecha_desde)
-        if fecha_hasta:
-            query_movs += " AND date(m.fecha) <= date(?)"
-            params2.append(fecha_hasta)
-        movs = conn.execute(query_movs, params2).fetchall()
-        return list(ordenes) + list(movs)
-    finally:
-        conn.close()
+
 
 def get_reporte_inventario():
     """Reporte de inventario actual: productos con stock y valorizacion."""
@@ -1515,65 +2038,55 @@ def update_servicio(id, nombre, precio):
         conn.close()
 
 
+def _filtro_fechas(expresion, fecha_desde, fecha_hasta):
+    """Arma el filtro SQL por día. `expresion` debe dar el día en hora local.
+    Las columnas con CURRENT_TIMESTAMP están en UTC: date(col, 'localtime')."""
+    sql, params = "", []
+    if fecha_desde:
+        sql += f" AND {expresion} >= date(?)"
+        params.append(fecha_desde)
+    if fecha_hasta:
+        sql += f" AND {expresion} <= date(?)"
+        params.append(fecha_hasta)
+    return sql, params
+
+
 def get_reporte_ingresos_egresos(fecha_desde=None, fecha_hasta=None):
-    """Reporte de ingresos vs egresos.
-    Ingresos = total FROM ventas (incluye IVA) + total_final FROM ordenes_servicio.
-    Egresos = subtotal FROM detalle_compras (excluye stock inicial)."""
+    """Reporte de ingresos vs egresos. No cuenta operaciones anuladas.
+    Ingresos = total de ventas y de órdenes de servicio.
+    Egresos = compras confirmadas con IVA (excluye stock inicial)."""
     conn = get_connection()
     try:
-        # Egresos: desde detalle_compras (precio real de compra), no movimientos_stock
-        egresos_query = """SELECT p.nombre as concepto, d.cantidad,
-                               (d.cantidad * d.precio_unitario) as monto, c.fecha
-                          FROM detalle_compras d
-                          JOIN productos p ON d.producto_id = p.id
-                          JOIN compras c ON d.compra_id = c.id
-                          WHERE c.estado = 'confirmada'"""
-        params_e = []
-        if fecha_desde:
-            egresos_query += " AND date(c.fecha) >= date(?)"
-            params_e.append(fecha_desde)
-        if fecha_hasta:
-            egresos_query += " AND date(c.fecha) <= date(?)"
-            params_e.append(fecha_hasta)
-        egresos = conn.execute(egresos_query, params_e).fetchall()
+        # El IVA de la compra se reparte entre los renglones en proporción a su subtotal.
+        filtro, params = _filtro_fechas("date(c.fecha)", fecha_desde, fecha_hasta)
+        egresos = conn.execute(f"""
+            SELECT p.nombre as concepto, d.cantidad,
+                   ROUND(d.subtotal * c.total / NULLIF(t.suma, 0), 2) as monto, c.fecha
+            FROM detalle_compras d
+            JOIN productos p ON d.producto_id = p.id
+            JOIN compras c ON d.compra_id = c.id
+            JOIN (SELECT compra_id, SUM(subtotal) as suma FROM detalle_compras GROUP BY compra_id) t
+                 ON t.compra_id = c.id
+            WHERE c.estado = 'confirmada'{filtro}
+        """, params).fetchall()
 
-        # Ingresos: desde ventas (tabla de ventas) y ordenes_servicio
-        ingresos_venta_query = """SELECT c.nombre as concepto, v.total as monto, v.creado_en
-                                  FROM ventas v
-                                  LEFT JOIN clientes c ON v.cliente_id = c.id"""
-        params_iv = []
-        where_added = False
-        if fecha_desde:
-            ingresos_venta_query += " WHERE date(v.creado_en) >= date(?)"
-            params_iv.append(fecha_desde)
-            where_added = True
-        if fecha_hasta:
-            if where_added:
-                ingresos_venta_query += " AND date(v.creado_en) <= date(?)"
-            else:
-                ingresos_venta_query += " WHERE date(v.creado_en) <= date(?)"
-            params_iv.append(fecha_hasta)
-        ingresos_venta = conn.execute(ingresos_venta_query, params_iv).fetchall()
+        filtro, params = _filtro_fechas("date(v.creado_en, 'localtime')", fecha_desde, fecha_hasta)
+        ventas = conn.execute(f"""
+            SELECT COALESCE(c.nombre, 'Consumidor Final') as concepto, v.total as monto, v.creado_en
+            FROM ventas v
+            LEFT JOIN clientes c ON v.cliente_id = c.id
+            WHERE v.estado <> 'anulada'{filtro}
+        """, params).fetchall()
 
-        ingresos_orden_query = """SELECT c.nombre as concepto, o.total_final as monto, o.fecha
-                                  FROM ordenes_servicio o
-                                  LEFT JOIN clientes c ON o.cliente_id = c.id"""
-        params_io = []
-        where_added = False
-        if fecha_desde:
-            ingresos_orden_query += " WHERE date(o.fecha) >= date(?)"
-            params_io.append(fecha_desde)
-            where_added = True
-        if fecha_hasta:
-            if where_added:
-                ingresos_orden_query += " AND date(o.fecha) <= date(?)"
-            else:
-                ingresos_orden_query += " WHERE date(o.fecha) <= date(?)"
-            params_io.append(fecha_hasta)
-        ingresos_orden = conn.execute(ingresos_orden_query, params_io).fetchall()
-
-        ingresos = list(ingresos_venta) + list(ingresos_orden)
-        return list(ingresos), list(egresos)
+        filtro, params = _filtro_fechas("date(o.fecha)", fecha_desde, fecha_hasta)
+        ordenes = conn.execute(f"""
+            SELECT 'Orden #' || o.id || ' - ' || COALESCE(c.nombre, '') as concepto,
+                   o.total_final as monto, o.fecha
+            FROM ordenes_servicio o
+            LEFT JOIN clientes c ON o.cliente_id = c.id
+            WHERE o.estado <> 'anulada'{filtro}
+        """, params).fetchall()
+        return ventas + ordenes, egresos
     finally:
         conn.close()
 
@@ -1592,10 +2105,86 @@ def get_ultimo_numero_comprobante(tipo_comprobante, punto_venta='0001'):
         conn.close()
 
 
-def crear_venta(cliente_id, tipo_comprobante, items, metodo_pago, usuario_id):
+def _registrar_en_caja(conn, tipo, monto, metodo_pago, observacion, usuario_id):
+    """Asienta un movimiento en la caja abierta, si hay una.
+
+    Solo el efectivo modifica el saldo. Tarjeta y transferencia quedan anotadas
+    para el resumen del día. Cuenta corriente no mueve dinero y no se asienta.
+    """
+    if metodo_pago not in METODOS_COBRO:
+        return
+    caja = get_caja_abierta(conn)
+    if not caja:
+        return
+    saldo = caja[2]
+    saldo_nuevo = round(saldo + monto, 2) if metodo_pago == 'efectivo' else saldo
+    conn.execute("""
+        INSERT INTO movimientos_caja
+        (caja_id, tipo, monto, saldo_anterior, saldo_nuevo, observacion, usuario_id, metodo_pago)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (caja[0], tipo, monto, saldo, saldo_nuevo, observacion, usuario_id, metodo_pago))
+    conn.execute("UPDATE caja SET saldo_actual = ? WHERE id = ?", (saldo_nuevo, caja[0]))
+
+
+def _registrar_mov_cc(conn, cliente_id, monto, tipo, metodo_pago, usuario_id,
+                      venta_id=None, orden_id=None, observacion=None, ventas_imputadas=None):
+    """Asienta un movimiento de cuenta corriente. monto > 0 aumenta la deuda."""
+    saldo = float(conn.execute(
+        "SELECT COALESCE(SUM(monto), 0) FROM cuenta_corriente WHERE cliente_id = ?", (cliente_id,)
+    ).fetchone()[0])
+    conn.execute("""
+        INSERT INTO cuenta_corriente (cliente_id, venta_id, orden_id, monto, saldo_anterior, saldo_nuevo,
+                                      tipo_movimiento, metodo_pago, observacion, usuario_id, ventas_imputadas)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (cliente_id, venta_id, orden_id, monto, saldo, saldo + monto,
+          tipo, metodo_pago, observacion, usuario_id, ventas_imputadas))
+
+
+def _revertir_operacion(conn, detalle, items, cliente_id, total, metodo_pago, usuario_id,
+                        venta_id=None, orden_id=None):
+    """Devuelve el stock de una venta u orden y revierte su cobro."""
+    for producto_id, cantidad in items:
+        if not add_movimiento(producto_id, 'devolucion', cantidad, detalle, conn=conn):
+            raise sqlite3.IntegrityError(f"no se pudo devolver el stock del producto {producto_id}")
+    if metodo_pago == 'cuenta_corriente':
+        _registrar_mov_cc(conn, cliente_id, -total, 'anulacion', metodo_pago, usuario_id,
+                          venta_id=venta_id, orden_id=orden_id, observacion=detalle)
+    else:
+        _registrar_en_caja(conn, 'anulacion', -total, metodo_pago, detalle, usuario_id)
+
+
+def anular_venta(venta_id, motivo, usuario_id):
+    """Anula una venta: devuelve el stock y revierte el cobro o la deuda.
+    El comprobante queda guardado con estado 'anulada'. Devuelve (ok, error)."""
+    if not motivo or not motivo.strip():
+        return False, "El motivo es obligatorio."
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        fila = conn.execute("SELECT cliente_id, total, metodo_pago, estado FROM ventas WHERE id = ?",
+                            (venta_id,)).fetchone()
+        if fila is None or fila[3] == 'anulada':
+            return False, "La venta no existe o ya está anulada."
+        items = conn.execute("SELECT producto_id, cantidad FROM venta_items WHERE venta_id = ?",
+                             (venta_id,)).fetchall()
+        _revertir_operacion(conn, f'Anulación venta #{venta_id}', items, fila[0], fila[1], fila[2],
+                            usuario_id, venta_id=venta_id)
+        conn.execute("UPDATE ventas SET estado = 'anulada', motivo_anulacion = ? WHERE id = ?",
+                     (motivo.strip(), venta_id))
+        conn.commit()
+        return True, None
+    except sqlite3.Error as e:
+        conn.rollback()
+        return False, f"Error al anular la venta: {e}"
+    finally:
+        conn.close()
+
+
+def crear_venta(cliente_id, tipo_comprobante, items, metodo_pago, usuario_id, descuento_pct=0):
     """
     Crea una venta completa con items, actualiza stock y registra movimiento.
     items: lista de dicts {producto_id, cantidad, precio_unitario}
+    descuento_pct: porcentaje de descuento sobre el total (0 a 100)
     Retorna (venta_id, numero_comprobante, error_msg) donde error_msg es None si exito.
     """
     if not items:
@@ -1611,6 +2200,8 @@ def crear_venta(cliente_id, tipo_comprobante, items, metodo_pago, usuario_id):
     # Cuenta corriente requiere cliente
     if metodo_pago == 'cuenta_corriente' and not cliente_id:
         return None, None, "Para cuenta corriente es obligatorio seleccionar un cliente"
+    if not _num_finito(descuento_pct) or not 0 <= float(descuento_pct) <= 100:
+        return None, None, "El descuento debe estar entre 0 y 100"
 
     conn = get_connection()
     try:
@@ -1655,7 +2246,10 @@ def crear_venta(cliente_id, tipo_comprobante, items, metodo_pago, usuario_id):
                     return None, None, f"Cantidad debe ser un número entero para producto '{nombre}' (tipo unitario: {tipo_unidad})"
 
         # Calcular totales
-        total = sum(float(item['cantidad']) * float(item['precio_unitario']) for item in items)
+        bruto = round(sum(round(float(item['cantidad']) * float(item['precio_unitario']), 2)
+                          for item in items), 2)
+        descuento = round(bruto * float(descuento_pct) / 100, 2)
+        total = round(bruto - descuento, 2)
         if tipo_comprobante == 'factura_a':
             subtotal = round(total / (1 + IVA_TASA), 2)
             iva = round(total - subtotal, 2)
@@ -1674,10 +2268,10 @@ def crear_venta(cliente_id, tipo_comprobante, items, metodo_pago, usuario_id):
         # Insertar venta
         cursor = conn.execute("""
             INSERT INTO ventas (cliente_id, tipo_comprobante, punto_venta, numero_comprobante,
-                              subtotal, iva, total, metodo_pago, usuario_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                              subtotal, iva, total, metodo_pago, usuario_id, descuento)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (cliente_id, tipo_comprobante, punto_venta, numero_comprobante,
-              subtotal, iva, total, metodo_pago, usuario_id))
+              subtotal, iva, total, metodo_pago, usuario_id, descuento))
         venta_id = cursor.lastrowid
         
         # Insertar items y actualizar stock
@@ -1695,42 +2289,12 @@ def crear_venta(cliente_id, tipo_comprobante, items, metodo_pago, usuario_id):
             if not add_movimiento(item['producto_id'], 'venta', cantidad, f'Venta #{venta_id}', conn=conn):
                 conn.rollback()
                 return None, None, f"Error al registrar movimiento de venta para producto {item['producto_id']}"
-# Si es cuenta corriente, registrar deuda
-        if metodo_pago == 'cuenta_corriente' and cliente_id:
-            # Obtener saldo anterior
-            row = conn.execute("""
-                SELECT COALESCE(SUM(monto), 0) FROM cuenta_corriente WHERE cliente_id = ?
-            """, (cliente_id,)).fetchone()
-            
-            saldo_anterior = float(row[0]) if row else 0.0
-            saldo_nuevo = saldo_anterior + total
-            
-            conn.execute("""
-                INSERT INTO cuenta_corriente (cliente_id, venta_id, monto, saldo_anterior, saldo_nuevo, tipo_movimiento, metodo_pago)
-                VALUES (?, ?, ?, ?, ?, 'venta', ?)
-            """, (cliente_id, venta_id, total, saldo_anterior, saldo_nuevo, metodo_pago))
-        
-        # Si hay caja abierta, registrar movimiento de ingreso por venta
-        caja_abierta = get_caja_abierta(conn)
-        if caja_abierta:
-            caja_id = caja_abierta[0]  # ID de la caja abierta
-            saldo_anterior_caja = caja_abierta[2]  # saldo_actual actual
-            saldo_nuevo_caja = saldo_anterior_caja + total
-            
-            # Registrar movimiento de ingreso en caja
-            conn.execute("""
-                INSERT INTO movimientos_caja 
-                (caja_id, tipo, monto, saldo_anterior, saldo_nuevo, observacion, usuario_id)
-                VALUES (?, 'ingreso_venta', ?, ?, ?, 'Ingreso por venta', ?)
-            """, (caja_id, total, saldo_anterior_caja, saldo_nuevo_caja, usuario_id))
-            
-            # Actualizar el saldo actual de la caja
-            conn.execute("""
-                UPDATE caja 
-                SET saldo_actual = ?
-                WHERE id = ?
-            """, (saldo_nuevo_caja, caja_id))
-        
+
+        if metodo_pago == 'cuenta_corriente':
+            _registrar_mov_cc(conn, cliente_id, total, 'venta', metodo_pago, usuario_id, venta_id=venta_id)
+        else:
+            _registrar_en_caja(conn, 'ingreso_venta', total, metodo_pago, f'Venta #{venta_id}', usuario_id)
+
         conn.commit()
         return venta_id, numero_comprobante, None
     except Exception as e:
@@ -1753,7 +2317,8 @@ def get_ventas(limit=50, fecha_desde=None, fecha_hasta=None, cliente_id=None,
     try:
         query = """SELECT v.id, v.cliente_id, v.tipo_comprobante, v.punto_venta, v.numero_comprobante,
                           v.subtotal, v.iva, v.total, v.metodo_pago, v.usuario_id, v.creado_en,
-                          c.nombre as cliente_nombre, u.nombre as usuario_nombre
+                          c.nombre as cliente_nombre, u.nombre as usuario_nombre,
+                          v.estado, v.descuento, v.motivo_anulacion
                    FROM ventas v
                    LEFT JOIN clientes c ON v.cliente_id = c.id
                    LEFT JOIN usuarios u ON v.usuario_id = u.id
@@ -1761,10 +2326,10 @@ def get_ventas(limit=50, fecha_desde=None, fecha_hasta=None, cliente_id=None,
         params = []
 
         if fecha_desde:
-            query += " AND date(v.creado_en) >= date(?)"
+            query += " AND date(v.creado_en, 'localtime') >= date(?)"
             params.append(fecha_desde)
         if fecha_hasta:
-            query += " AND date(v.creado_en) <= date(?)"
+            query += " AND date(v.creado_en, 'localtime') <= date(?)"
             params.append(fecha_hasta)
         if only_consumidor_final:
             query += " AND v.cliente_id IS NULL"
@@ -1805,8 +2370,11 @@ def get_venta_completa(venta_id):
     conn = get_connection()
     try:
         venta = conn.execute("""
-            SELECT v.*, c.nombre as cliente_nombre, c.telefono as cliente_telefono,
-                   c.email as cliente_email, u.nombre as usuario_nombre
+            SELECT v.id, v.cliente_id, v.tipo_comprobante, v.punto_venta, v.numero_comprobante,
+                   v.subtotal, v.iva, v.total, v.metodo_pago, v.usuario_id, v.creado_en,
+                   c.nombre as cliente_nombre, c.telefono as cliente_telefono,
+                   c.email as cliente_email, u.nombre as usuario_nombre,
+                   v.estado, v.descuento
             FROM ventas v
             LEFT JOIN clientes c ON v.cliente_id = c.id
             LEFT JOIN usuarios u ON v.usuario_id = u.id
@@ -1886,10 +2454,10 @@ def get_ajustes_stock(limit=50, fecha_desde=None, fecha_hasta=None, producto_id=
         params = []
         
         if fecha_desde:
-            query += " AND date(a.creado_en) >= date(?)"
+            query += " AND date(a.creado_en, 'localtime') >= date(?)"
             params.append(fecha_desde)
         if fecha_hasta:
-            query += " AND date(a.creado_en) <= date(?)"
+            query += " AND date(a.creado_en, 'localtime') <= date(?)"
             params.append(fecha_hasta)
         if producto_id:
             query += " AND a.producto_id = ?"
@@ -1906,12 +2474,18 @@ def get_ajustes_stock(limit=50, fecha_desde=None, fecha_hasta=None, producto_id=
 
 # --- Funciones de Compras a Proveedores ---
 
-def crear_compra(proveedor_id, items, observaciones=""):
+MODOS_IVA_COMPRA = ('sumar', 'incluido', 'sin_iva')
+
+
+def crear_compra(proveedor_id, items, observaciones="", modo_iva='sumar'):
     """Crea una compra a proveedor con múltiples items.
     Actualiza stock de cada producto y registra movimientos tipo 'compra'.
     items: lista de dicts [{'producto_id': int, 'cantidad': float, 'precio_unitario': float}, ...]
+    modo_iva: 'sumar' agrega 21% a los precios, 'incluido' lo toma como parte del
+    precio y 'sin_iva' registra la compra sin IVA. El costo del producto queda
+    siempre igual al precio cargado.
     Retorna el ID de la compra o None si falla."""
-    if not items:
+    if not items or modo_iva not in MODOS_IVA_COMPRA:
         return None
     if proveedor_id is None:
         return None
@@ -1934,9 +2508,14 @@ def crear_compra(proveedor_id, items, observaciones=""):
             item['subtotal'] = round(cantidad * precio, 2)
             total_neto = round(total_neto + item['subtotal'], 2)
 
-        # IVA de la compra (crédito fiscal): 21% sobre el neto
-        iva_compra = round(total_neto * IVA_TASA, 2)
-        total_con_iva = round(total_neto + iva_compra, 2)
+        if modo_iva == 'sumar':
+            iva_compra = round(total_neto * IVA_TASA, 2)
+            total_con_iva = round(total_neto + iva_compra, 2)
+        else:
+            total_con_iva = total_neto
+            iva_compra = 0.0
+            if modo_iva == 'incluido':
+                iva_compra = round(total_neto - total_neto / (1 + IVA_TASA), 2)
 
         # Insertar cabecera de compra (con IVA)
         cursor = conn.execute("""
@@ -2093,11 +2672,11 @@ def get_movimientos_cuenta_corriente(cliente_id, limit=50):
         movimientos = conn.execute("""
             SELECT cc.id, cc.venta_id, cc.monto, cc.saldo_anterior, cc.saldo_nuevo, cc.creado_en,
                    v.tipo_comprobante, v.punto_venta, v.numero_comprobante,
-                   cc.tipo_movimiento, cc.metodo_pago, cc.observacion
+                   cc.tipo_movimiento, cc.metodo_pago, cc.observacion, cc.orden_id
             FROM cuenta_corriente cc
             LEFT JOIN ventas v ON cc.venta_id = v.id
             WHERE cc.cliente_id = ?
-            ORDER BY cc.creado_en DESC
+            ORDER BY cc.id DESC
             LIMIT ?
         """, (cliente_id, limit)).fetchall()
         return movimientos
@@ -2121,7 +2700,7 @@ def get_clientes_con_deuda():
             FROM clientes c
             JOIN cuenta_corriente cc ON c.id = cc.cliente_id
             GROUP BY c.id, c.nombre, c.telefono, c.email
-            HAVING deuda_total > 0
+            HAVING deuda_total > 0.005
             ORDER BY deuda_total DESC
         """).fetchall()
         return clientes
@@ -2130,103 +2709,67 @@ def get_clientes_con_deuda():
 
 
 def registrar_pago_cc(cliente_id, monto, metodo_pago, observacion, usuario_id):
-    """Registra un pago (abono) de cuenta corriente.
-    
-    Inserta un movimiento con monto negativo y recalcula el saldo.
-    Permite pagos parciales.
-    
-    Args:
-        cliente_id: ID del cliente que paga
-        monto: Monto a pagar (debe ser positivo, se almacenará como negativo en cuenta corriente)
-        metodo_pago: 'efectivo', 'tarjeta', 'transferencia'
-        observacion: Notas del pago
-        usuario_id: ID del usuario que registra el pago
-    
-    Returns:
-        True si se registró correctamente, False en caso de error.
-    """
-    if cliente_id is None or usuario_id is None:
-        return False
-    try:
-        monto = float(monto)
-    except (ValueError, TypeError):
-        return False
-    if not _num_finito(monto) or monto <= 0:
-        return False
-
-    conn = get_connection()
-    try:
-        row = conn.execute("SELECT id FROM clientes WHERE id = ?", (cliente_id,)).fetchone()
-        if not row:
-            return False
-
-        row = conn.execute("""
-            SELECT COALESCE(SUM(monto), 0) FROM cuenta_corriente WHERE cliente_id = ?
-        """, (cliente_id,)).fetchone()
-        saldo_anterior = float(row[0]) if row else 0.0
-        saldo_nuevo = saldo_anterior - monto
-
-        conn.execute("""
-            INSERT INTO cuenta_corriente (cliente_id, venta_id, monto, saldo_anterior, saldo_nuevo,
-                                          tipo_movimiento, metodo_pago, observacion, usuario_id)
-            VALUES (?, NULL, ?, ?, ?, 'pago', ?, ?, ?)
-        """, (cliente_id, -monto, saldo_anterior, saldo_nuevo, metodo_pago, observacion, usuario_id))
-
-        conn.commit()
-        return True
-    except Exception:
-        conn.rollback()
-        return False
-    finally:
-        conn.close()
+    """Registra un pago de cuenta corriente sin indicar comprobantes.
+    Cancela primero la deuda más vieja. Permite pagos parciales."""
+    return registrar_pago_cc_con_ventas(cliente_id, monto, metodo_pago, observacion, usuario_id)
 
 
 def get_ventas_pendientes_cc(cliente_id):
-    """Obtiene las ventas a cuenta corriente con el saldo pendiente de cada una.
-    
-    Para cada venta a crédito, calcula cuánto se ha pagado específicamente sobre esa venta
-    (via la columna `ventas_imputadas` en los pagos) y devuelve el pendiente.
-    
+    """Obtiene las ventas y órdenes a cuenta corriente que tienen saldo pendiente.
+
+    Cada pago cancela primero los comprobantes que tiene imputados, en orden. Lo
+    que sobra, y los pagos sin imputar, cancelan la deuda más vieja. Así la suma
+    de los pendientes coincide con el saldo del cliente.
+
     Returns:
-        Lista de tuplas: (venta_id, tipo_comprobante, punto_venta, numero, total, ya_pagado, pendiente)
+        Lista de tuplas: (id, tipo_comprobante, punto_venta, numero, total, ya_pagado, pendiente)
+        donde id es el venta_id, o 'O<orden_id>' para una orden de servicio.
     """
     conn = get_connection()
     try:
-        ventas = conn.execute("""
-            SELECT v.id, v.tipo_comprobante, v.punto_venta, v.numero_comprobante, v.total
-            FROM ventas v
-            WHERE v.cliente_id = ? AND v.metodo_pago = 'cuenta_corriente'
-            ORDER BY v.creado_en ASC
+        filas = conn.execute("""
+            SELECT cc.venta_id, cc.orden_id, cc.monto, v.tipo_comprobante, v.punto_venta, v.numero_comprobante
+            FROM cuenta_corriente cc
+            LEFT JOIN ventas v ON cc.venta_id = v.id
+            LEFT JOIN ordenes_servicio o ON cc.orden_id = o.id
+            WHERE cc.cliente_id = ? AND cc.tipo_movimiento IN ('venta', 'orden')
+              AND COALESCE(v.estado, o.estado, '') <> 'anulada'
+            ORDER BY cc.id
         """, (cliente_id,)).fetchall()
-
-        resultado = []
-        for v in ventas:
-            venta_id, tipo, pv, num, total = v
-            ya_pagado = 0.0
-# Sumar todos los pagos que tengan esta venta en su ventas_imputadas
-            pagos = conn.execute("""
-                SELECT monto, ventas_imputadas FROM cuenta_corriente
-                WHERE cliente_id = ? AND tipo_movimiento = 'pago'
-            """, (cliente_id,)).fetchall()
-            for p_monto, p_imp in pagos:
-                if p_imp:
-                    # ventas_imputadas es un CSV: "1,3,5"
-                    ids_imp = [int(x.strip()) for x in p_imp.split(',') if x.strip().isdigit()]
-                    if venta_id in ids_imp:
-                        # Distribuir el pago proporcionalmente entre todas las facturas en el pago
-                        if len(ids_imp) > 0:
-                            proporción = 1.0 / len(ids_imp)
-                            ya_pagado += abs(p_monto) * proporción
-            pendiente = max(0.0, float(total) - ya_pagado)
-            resultado.append((venta_id, tipo, pv, num, float(total), ya_pagado, pendiente))
-        # Filtrar solo las que tienen pendiente > 0
-        return [r for r in resultado if r[6] > 0.001]
+        pagos = conn.execute("""
+            SELECT -monto, ventas_imputadas FROM cuenta_corriente
+            WHERE cliente_id = ? AND tipo_movimiento = 'pago' ORDER BY id
+        """, (cliente_id,)).fetchall()
     finally:
         conn.close()
 
+    deudas = {}
+    for venta_id, orden_id, monto, tipo, punto_venta, numero in filas:
+        if orden_id is not None:
+            deudas[f"O{orden_id}"] = [f"O{orden_id}", 'orden', '0001', orden_id, float(monto), 0.0]
+        else:
+            deudas[str(venta_id)] = [venta_id, tipo, punto_venta, numero, float(monto), 0.0]
+
+    def aplicar(claves, disponible):
+        for clave in claves:
+            if clave in deudas and disponible > 0:
+                deuda = deudas[clave]
+                usado = min(disponible, deuda[4] - deuda[5])
+                deuda[5] += usado
+                disponible -= usado
+        return disponible
+
+    sobrante = 0.0
+    for monto, imputadas in pagos:
+        claves = [c.strip() for c in (imputadas or "").split(",") if c.strip()]
+        sobrante += aplicar(claves, monto)
+    aplicar(list(deudas), sobrante)
+
+    return [(*d, round(d[4] - d[5], 2)) for d in deudas.values() if d[4] - d[5] > 0.005]
+
 
 def registrar_pago_cc_con_ventas(cliente_id, monto, metodo_pago, observacion, usuario_id, venta_ids=None):
-    """Registra un pago de cuenta corriente imputándolo a ventas específicas.
+    """Registra un pago de cuenta corriente y lo asienta en la caja abierta.
     
     Args:
         cliente_id: ID del cliente
@@ -2234,12 +2777,12 @@ def registrar_pago_cc_con_ventas(cliente_id, monto, metodo_pago, observacion, us
         metodo_pago: 'efectivo', 'tarjeta', 'transferencia'
         observacion: Notas
         usuario_id: ID del usuario
-        venta_ids: Lista de venta_ids a imputar el pago (opcional)
+        venta_ids: comprobantes a cancelar, con los ids de get_ventas_pendientes_cc (opcional)
     
     Returns:
         True si se registró, False si hay error.
     """
-    if cliente_id is None or usuario_id is None:
+    if cliente_id is None or usuario_id is None or metodo_pago not in METODOS_COBRO:
         return False
     try:
         monto = float(monto)
@@ -2250,24 +2793,14 @@ def registrar_pago_cc_con_ventas(cliente_id, monto, metodo_pago, observacion, us
 
     conn = get_connection()
     try:
-        row = conn.execute("SELECT id FROM clientes WHERE id = ?", (cliente_id,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT nombre FROM clientes WHERE id = ?", (cliente_id,)).fetchone()
         if not row:
             return False
-
-        row = conn.execute("""
-            SELECT COALESCE(SUM(monto), 0) FROM cuenta_corriente WHERE cliente_id = ?
-        """, (cliente_id,)).fetchone()
-        saldo_anterior = float(row[0]) if row else 0.0
-        saldo_nuevo = saldo_anterior - monto
-
-        ventas_imp_str = ','.join(str(x) for x in venta_ids) if venta_ids else None
-
-        conn.execute("""
-            INSERT INTO cuenta_corriente (cliente_id, venta_id, monto, saldo_anterior, saldo_nuevo,
-                                          tipo_movimiento, metodo_pago, observacion, usuario_id, ventas_imputadas)
-            VALUES (?, NULL, ?, ?, ?, 'pago', ?, ?, ?, ?)
-        """, (cliente_id, -monto, saldo_anterior, saldo_nuevo, metodo_pago, observacion, usuario_id, ventas_imp_str))
-
+        imputadas = ','.join(str(x) for x in venta_ids) if venta_ids else None
+        _registrar_mov_cc(conn, cliente_id, -monto, 'pago', metodo_pago, usuario_id,
+                          observacion=observacion, ventas_imputadas=imputadas)
+        _registrar_en_caja(conn, 'cobro_cc', monto, metodo_pago, f'Pago de {row[0]}', usuario_id)
         conn.commit()
         return True
     except Exception:
@@ -2290,13 +2823,13 @@ def get_reporte_ventas_detallado(fecha_desde=None, fecha_hasta=None):
                    LEFT JOIN clientes c ON v.cliente_id = c.id
                    JOIN venta_items vi ON v.id = vi.venta_id
                    JOIN productos p ON vi.producto_id = p.id
-                   WHERE 1=1"""
+                   WHERE v.estado <> 'anulada'"""
         params = []
         if fecha_desde:
-            query += " AND date(v.creado_en) >= date(?)"
+            query += " AND date(v.creado_en, 'localtime') >= date(?)"
             params.append(fecha_desde)
         if fecha_hasta:
-            query += " AND date(v.creado_en) <= date(?)"
+            query += " AND date(v.creado_en, 'localtime') <= date(?)"
             params.append(fecha_hasta)
         query += " ORDER BY v.creado_en DESC"
         
@@ -2449,7 +2982,7 @@ def registrar_movimiento_caja(caja_id, tipo, monto, saldo_anterior, saldo_nuevo,
     if caja_id is None or tipo is None or monto is None or saldo_anterior is None or saldo_nuevo is None:
         return False
         
-    if tipo not in ('apertura', 'cierre', 'ajuste', 'ingreso_venta'):
+    if tipo not in TIPOS_MOVIMIENTO_CAJA:
         return False
         
     try:
@@ -2484,3 +3017,47 @@ def registrar_movimiento_caja(caja_id, tipo, monto, saldo_anterior, saldo_nuevo,
     finally:
         if own_conn:
             conn.close()
+
+
+def get_movimientos_caja(limit=200, fecha_desde=None, tipo=None, caja_id=None):
+    """Devuelve tuplas (id, caja_id, tipo, monto, saldo_anterior, saldo_nuevo,
+    observacion, creado_en, usuario_nombre, metodo_pago)."""
+    conn = get_connection()
+    try:
+        query = """
+            SELECT mc.id, mc.caja_id, mc.tipo, mc.monto, mc.saldo_anterior, mc.saldo_nuevo,
+                   mc.observacion, mc.creado_en, u.nombre, mc.metodo_pago
+            FROM movimientos_caja mc
+            LEFT JOIN usuarios u ON mc.usuario_id = u.id
+            WHERE 1=1"""
+        filtro, params = _filtro_fechas("date(mc.creado_en, 'localtime')", fecha_desde, None)
+        query += filtro
+        if tipo:
+            query += " AND mc.tipo = ?"
+            params.append(tipo)
+        if caja_id:
+            query += " AND mc.caja_id = ?"
+            params.append(caja_id)
+        return conn.execute(query + " ORDER BY mc.id DESC LIMIT ?", (*params, limit)).fetchall()
+    finally:
+        conn.close()
+
+
+def get_resumen_caja(caja_id):
+    """Cobros netos de anulaciones de una caja, por método de pago.
+
+    La clave 'sin_metodo' suma los ingresos de versiones anteriores, que no
+    distinguían el método y cuyo saldo puede incluir dinero que no es efectivo.
+    """
+    conn = get_connection()
+    try:
+        filas = conn.execute("""
+            SELECT COALESCE(metodo_pago, 'sin_metodo'), SUM(monto) FROM movimientos_caja
+            WHERE caja_id = ? AND tipo IN ('ingreso_venta', 'cobro_orden', 'cobro_cc', 'anulacion')
+            GROUP BY 1
+        """, (caja_id,)).fetchall()
+        resumen = {metodo: 0.0 for metodo in METODOS_COBRO}
+        resumen.update({metodo: round(monto, 2) for metodo, monto in filas})
+        return resumen
+    finally:
+        conn.close()

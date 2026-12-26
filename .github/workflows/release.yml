@@ -40,6 +40,15 @@ jobs:
           echo "VERSION=$VERSION" >> $GITHUB_ENV
         shell: bash
 
+      - name: Check that the tag matches APP_VERSION
+        run: |
+          APP=$(python -c "import updater; print(updater.APP_VERSION)")
+          if [ "$APP" != "$VERSION" ]; then
+            echo "El tag es v$VERSION pero APP_VERSION es $APP. La app ofreceria actualizarse sin parar."
+            exit 1
+          fi
+        shell: bash
+
       - name: Set version env
         run: echo "RELEASE_VERSION=${{ env.VERSION }}" >> $GITHUB_ENV
         shell: bash
@@ -180,6 +189,7 @@ jobs:
           Copy-Item style.py $STAGE/ -ErrorAction Stop
           Copy-Item tickets.py $STAGE/ -ErrorAction Stop
           Copy-Item fechas.py $STAGE/ -ErrorAction Stop
+          Copy-Item sesion.py $STAGE/ -ErrorAction Stop
           Copy-Item lista_precios_pdf.py $STAGE/ -ErrorAction Stop
           Copy-Item build/icon.ico $STAGE/icon.ico -ErrorAction SilentlyContinue
           Copy-Item centro_automotor.png $STAGE/centro_automotor.png -ErrorAction Stop
@@ -311,9 +321,9 @@ jobs:
                       $BODY += "- Paquete ZIP autónomo para Windows (sin dependencias externas)`n"
                       $BODY += "- Verificación automática de actualizaciones integrada`n`n"
                       $BODY += "### Cómo actualizar`n"
-                      $BODY += "La aplicación verifica automáticamente nuevas versiones al iniciar. Si hay una actualización disponible, se descargará y aplicará automáticamente al cerrar la aplicación.`n`n"
+                      $BODY += "En la pantalla de inicio, a la izquierda, apretar Actualizar ahora. El sistema descarga la versión nueva, se cierra y se vuelve a abrir solo.`n`n"
                      $BODY += "### Descarga manual`n"
-                     $BODY += "Descarga el archivo `LubricentroWinter.zip`, extrae y ejecuta `LubricentroWinter.exe`."          
+                     $BODY += "Descarga el archivo LubricentroWinter.zip, extrae y ejecuta LubricentroWinter.exe."          
           $BODY | Out-File -FilePath release_notes.md -Encoding utf8
                       "body_path=release_notes.md" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 

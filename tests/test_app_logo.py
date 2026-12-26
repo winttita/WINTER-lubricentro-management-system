@@ -10,9 +10,6 @@ APP_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 
 
 def _run_login(monkeypatch, logo_factory):
-    monkeypatch.setattr(database, "init_db", lambda: None)
-    monkeypatch.setattr(database, "backup_db", lambda: None)
-    monkeypatch.setattr(database, "cleanup_old_backups", lambda: None)
     monkeypatch.setattr(style, "get_logo_path", logo_factory)
     at = AppTest.from_file(APP_PATH, default_timeout=10)
     at.run()
@@ -20,9 +17,6 @@ def _run_login(monkeypatch, logo_factory):
 
 
 def _run_principal(monkeypatch, logo_factory):
-    monkeypatch.setattr(database, "init_db", lambda: None)
-    monkeypatch.setattr(database, "backup_db", lambda: None)
-    monkeypatch.setattr(database, "cleanup_old_backups", lambda: None)
     monkeypatch.setattr(database, "get_productos", lambda: [])
     monkeypatch.setattr(database, "get_movimientos", lambda limit=5: [])
     monkeypatch.setattr(updater, "check_for_update", lambda: None)

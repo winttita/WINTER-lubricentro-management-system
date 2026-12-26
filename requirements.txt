@@ -1,7 +1,5 @@
-streamlit
-pandas
-pytest
-hypothesis
-pywin32; sys_platform == "win32"
-fpdf2
-# pyinstaller solo se necesita en la maquina que compila el .exe, no en runtime.
+# Versiones fijas: cada paquete se arma con las mismas que se probaron.
+streamlit==1.60.0
+pandas==3.0.5
+fpdf2==2.8.7
+pywin32==312; sys_platform == "win32"

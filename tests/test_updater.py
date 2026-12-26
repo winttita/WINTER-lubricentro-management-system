@@ -1,27 +1,8 @@
-"""
-Tests del sistema de actualizaciones (updater + preservación de DB).
-
-Corren en Docker para reproducir el flujo real de apply_update + extracción
-con tar sin depender de Windows. Mockean:
-- GITHUB API via fixtures locales (no red real).
-- UPDATE_DIR y UPDATE_LOCK con tempfile.
-- DB local en un dir temporal que sobrevive a una "actualización" simulada.
-
-Casos:
-1. test_compare_versions — sanity de la base.
-2. test_find_asset_matches_ci_name — el nombre que sube el CI debe matchear.
-3. test_db_survives_simulated_update — DB con productos sigue existiendo
-   después de apply_update + extracción con tar de un zip que NO toca la DB.
-4. test_db_migrates_from_legacy_location — DB vieja junto al script se
-   mueve al nuevo dir de datos al llamar init_db().
-5. test_backup_db_runs_before_apply — verify backup_db + cleanup_old_backups.
-6. test_apply_update_handles_path_traversal — _extract_zip_safe rechaza
-   zips con rutas absolutas o "..".
-7. test_extract_zip_safe_rejects_backslash_traversal — _extract_zip_safe
-   rechaza también rutas windows con backslash que escapen del destino.
-"""
+"""Pruebas del sistema de actualizaciones y de la ubicación de la base de datos."""
 from __future__ import annotations
 
+import hashlib
+import io
 import os
 import sys
 import shutil
@@ -33,8 +14,10 @@ from unittest import mock
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/..")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build"))
 import database
 import updater
+from actualizador import Actualizador
 
 
 # ---------- helpers ----------
@@ -104,44 +87,6 @@ def test_find_asset_accepts_versioned_name_for_compatibility():
     asset = updater.find_asset(release)
     assert asset is not None
     assert asset["name"] == "LubricentroWinter_v0.3.0.zip"
-
-
-def test_db_survives_simulated_update(tmp_path):
-    """Una DB con 10 productos debe seguir teniendo 10 después de:
-    1. init_db() coloca la DB en el nuevo dir de datos (tmp_path).
-    2. apply_update escribe update.bat + pending_update.
-    3. Simulamos la extracción con tar (como hace el .bat) de un zip que
-       trae SOLO LubricentroWinter.exe — no toca la DB.
-    """
-    db_path = str(tmp_path / "lubricentro.db")
-    _make_db_with_products(db_path, n=10)
-    assert _count_products(db_path) == 10
-
-    # Mockear UPDATE_DIR y UPDATE_LOCK para no tocar paths reales
-    update_dir = str(tmp_path / ".updates")
-    os.makedirs(update_dir, exist_ok=True)
-    fake_zip_path = str(tmp_path / "update.zip")
-    with zipfile.ZipFile(fake_zip_path, "w") as zf:
-        zf.writestr("LubricentroWinter.exe", b"FAKE_EXE")
-        zf.writestr("runtime/pythonw.exe", b"FAKE_RUNTIME")
-
-    with mock.patch.object(updater, "UPDATE_DIR", update_dir), \
-         mock.patch.object(updater, "UPDATE_LOCK",
-                            os.path.join(update_dir, "pending_update")), \
-         mock.patch.object(updater, "_write_update_batch_secure"):
-        lock = updater.apply_update(fake_zip_path)
-
-    assert os.path.exists(lock)
-    # Simular extracción (en Windows usa tar -xf que soporta .zip; en Linux
-    # usamos zipfile nativo de Python para el mismo efecto).
-    root_app = str(tmp_path / "app_install")
-    os.makedirs(root_app)
-    with zipfile.ZipFile(fake_zip_path, "r") as zf:
-        zf.extractall(root_app)
-    # La DB NO se toca (vive en tmp_path, no en root_app)
-    assert _count_products(db_path) == 10, "DB fue sobre-escrita por extraccion"
-    # Y el zip se extrajo correctamente
-    assert os.path.exists(os.path.join(root_app, "LubricentroWinter.exe"))
 
 
 def test_db_migrates_from_legacy_location(tmp_path, monkeypatch):
@@ -267,3 +212,170 @@ def test_extract_zip_safe_rejects_backslash_traversal(tmp_path):
     os.makedirs(dest)
     with pytest.raises(updater.UpdateError, match="path traversal|insegura"):
         updater._extract_zip_safe(evil_zip, dest)
+
+
+# ---------- preparar_actualizacion ----------
+
+PAQUETE = {
+    "LubricentroWinter.exe": "exe nuevo",
+    "app/app.py": "app nueva",
+    "runtime/pythonw.exe": "python nuevo",
+    "sesion.py": "archivo que antes no existía",
+}
+
+
+@pytest.fixture
+def instalacion(tmp_path, monkeypatch):
+    """Instalación con la versión vieja, y una carpeta de datos del local."""
+    root = tmp_path / "Lubricentro Winter ñ"  # espacios y acentos, como en un escritorio real
+    for ruta, texto in {
+        "LubricentroWinter.exe": "exe viejo",
+        "app/app.py": "app vieja",
+        "app/pagina_eliminada.py": "ya no existe en la versión nueva",
+        "runtime/pythonw.exe": "python viejo",
+        "comprobantes/ticket_1.txt": "ticket del local",
+    }.items():
+        (root / ruta).parent.mkdir(parents=True, exist_ok=True)
+        (root / ruta).write_text(texto, encoding="utf-8")
+    monkeypatch.setattr(updater, "ROOT_DIR", str(root))
+    monkeypatch.setattr(updater, "UPDATE_DIR", str(root / ".updates"))
+    return root
+
+
+def _publicar(monkeypatch, tmp_path, archivos=PAQUETE):
+    """Arma el ZIP de una release y hace que la descarga lo entregue."""
+    origen = tmp_path / "publicado.zip"
+    with zipfile.ZipFile(origen, "w") as zf:
+        for nombre, texto in archivos.items():
+            zf.writestr(nombre, texto)
+
+    def descargar(asset, dest_dir, progress_callback=None):
+        return shutil.copy(origen, os.path.join(dest_dir, "update.zip"))
+
+    monkeypatch.setattr(updater, "download_asset", descargar)
+    return {"digest": "sha256:" + hashlib.sha256(origen.read_bytes()).hexdigest()}
+
+
+def _leer(root):
+    return {str(p.relative_to(root)).replace(os.sep, "/"): p.read_text(encoding="utf-8")
+            for p in root.rglob("*") if p.is_file() and ".updates" not in p.parts}
+
+
+def _actualizador(root, **kwargs):
+    return Actualizador(str(root), log=lambda m: None, espera=0, **kwargs)
+
+
+def test_actualizacion_completa(instalacion, tmp_path, monkeypatch):
+    asset = _publicar(monkeypatch, tmp_path)
+    antes = _leer(instalacion)
+    updater.preparar_actualizacion(asset, "9.9.9")
+    assert _leer(instalacion) == antes, "preparar no toca la versión instalada"
+
+    act = _actualizador(instalacion)
+    assert act.aplicar() is True
+    assert _leer(instalacion) == {**PAQUETE, "comprobantes/ticket_1.txt": "ticket del local"}
+    assert act.fase() == "probando"
+    act.confirmar()
+    assert act.fase() is None
+    assert os.listdir(instalacion / ".updates") == []
+    assert act.aplicar() is False
+
+
+@pytest.mark.parametrize("digest, archivos, mensaje", [
+    ("sha256:" + "0" * 64, PAQUETE, "no coincide"),
+    (None, {"LubricentroWinter.exe": "x"}, "incompleto"),
+])
+def test_paquete_invalido_no_deja_nada_pendiente(instalacion, tmp_path, monkeypatch, digest, archivos, mensaje):
+    asset = _publicar(monkeypatch, tmp_path, archivos)
+    antes = _leer(instalacion)
+    with pytest.raises(updater.UpdateError, match=mensaje):
+        updater.preparar_actualizacion({"digest": digest} if digest else asset, "9.9.9")
+    act = _actualizador(instalacion)
+    assert act.aplicar() is False
+    assert _leer(instalacion) == antes
+
+
+def test_desde_el_codigo_fuente_no_se_instala(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "ROOT_DIR", str(tmp_path))
+    with pytest.raises(updater.UpdateError):
+        updater.preparar_actualizacion({}, "9.9.9")
+
+
+@pytest.mark.parametrize("movimientos", range(9))
+def test_corte_de_luz_en_cualquier_momento(instalacion, tmp_path, monkeypatch, movimientos):
+    """Se corta después de N movimientos: al volver a abrir, la actualización termina bien."""
+    updater.preparar_actualizacion(_publicar(monkeypatch, tmp_path), "9.9.9")
+    real, hechos = os.rename, []
+
+    def con_corte(origen, destino):
+        if len(hechos) == movimientos:
+            raise KeyboardInterrupt  # no es OSError: nadie lo atrapa, como un corte de luz
+        hechos.append(destino)
+        real(origen, destino)
+
+    monkeypatch.setattr(os, "rename", con_corte)
+    try:
+        _actualizador(instalacion).aplicar()
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(os, "rename", real)
+
+    act = _actualizador(instalacion)
+    act.aplicar()
+    assert act.fase() == "probando"
+    act.confirmar()
+    assert _leer(instalacion) == {**PAQUETE, "comprobantes/ticket_1.txt": "ticket del local"}
+
+
+def test_archivo_ocupado_vuelve_atras_y_avisa(instalacion, tmp_path, monkeypatch):
+    updater.preparar_actualizacion(_publicar(monkeypatch, tmp_path), "9.9.9")
+    antes = _leer(instalacion)
+    real = os.rename
+
+    def ocupado(origen, destino):
+        if origen == str(instalacion / "runtime"):
+            raise PermissionError("en uso")
+        real(origen, destino)
+
+    monkeypatch.setattr(os, "rename", ocupado)
+    act = _actualizador(instalacion)
+    assert act.aplicar() is False
+    assert _leer(instalacion) == antes
+    assert act.fase() is None
+    assert "usando los archivos" in updater.ultimo_error()
+
+
+def test_version_que_no_arranca_se_descarta(instalacion, tmp_path, monkeypatch):
+    updater.preparar_actualizacion(_publicar(monkeypatch, tmp_path), "9.9.9")
+    antes = _leer(instalacion)
+    act = _actualizador(instalacion)
+    assert act.aplicar() is True
+    act.rechazar()
+    assert _leer(instalacion) == antes
+    assert act.fase() is None
+    assert "no arrancó" in updater.ultimo_error()
+
+
+def test_limpia_restos_del_mecanismo_viejo(instalacion):
+    (instalacion / "update.bat").write_text("viejo")
+    (instalacion / "runtime").rename(instalacion / "runtime.old")
+    (instalacion / ".updates").mkdir()
+    (instalacion / ".updates" / "pending_update").write_text("x")
+    _actualizador(instalacion).limpiar()
+    assert (instalacion / "runtime" / "pythonw.exe").read_text() == "python viejo"
+    assert not (instalacion / "runtime.old").exists()
+    assert not (instalacion / "update.bat").exists()
+    assert os.listdir(instalacion / ".updates") == []
+
+
+def test_descarga_cortada_es_un_error_claro(tmp_path, monkeypatch):
+    class Respuesta(io.BytesIO):
+        headers = {"Content-Length": "100"}
+
+        def geturl(self):
+            return "https://example.com/x.zip"
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda *a, **k: Respuesta(b"corto"))
+    with pytest.raises(updater.UpdateError, match="se cortó"):
+        updater.download_asset({"browser_download_url": "https://example.com/x.zip"}, str(tmp_path))
+    assert os.listdir(tmp_path) == []
