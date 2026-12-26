@@ -28,9 +28,9 @@ import database as db
 from updater import APP_VERSION
 
 # Destino del envio (API REST de Supabase). Vacios: solo registro local.
-# La clave es la publicable: la tabla debe permitir unicamente insertar.
-ENVIO_URL = ""
-ENVIO_CLAVE = ""
+# La clave es publica por diseno: con ella la tabla solo permite insertar.
+ENVIO_URL = "https://rosvohxdzktukgeblfqf.supabase.co/rest/v1/eventos"
+ENVIO_CLAVE = "sb_publishable_LgfV2kFG9Nh54XJPZJh4LA_tGHXLBPV"
 
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 SEGUNDOS_ENTRE_REPETIDOS = 600
@@ -100,7 +100,7 @@ def _describir(ex: BaseException) -> dict:
     # Los mensajes de estos errores de SQLite solo nombran tablas y columnas.
     seguro = isinstance(ex, (sqlite3.OperationalError, sqlite3.IntegrityError))
     return _evento("error", type(ex).__name__, str(ex)[:300] if seguro else "",
-                   "\n".join(propios))
+                   "\n".join(propios)[-4000:])
 
 
 def registrar(ex: BaseException) -> None:
@@ -144,7 +144,9 @@ def _enviar(evento: dict) -> bool:
         with urllib.request.urlopen(pedido, timeout=TIMEOUT_ENVIO):
             return True
     except urllib.error.HTTPError as e:
-        return e.code == 409  # ya habia llegado en un intento anterior
+        # 409: ya habia llegado en un intento anterior. 400: la tabla no lo
+        # acepta y reintentarlo trabaria los siguientes.
+        return e.code in (400, 409)
     except OSError:
         return False
 

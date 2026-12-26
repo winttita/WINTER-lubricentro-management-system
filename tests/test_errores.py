@@ -89,9 +89,10 @@ def test_sin_conexion_queda_pendiente_y_se_envia_despues(servidor):
     assert errores._leer("errores_pendientes.jsonl") == []
 
 
-def test_evento_ya_recibido_no_traba_la_cola(servidor):
+@pytest.mark.parametrize("codigo", [400, 409])
+def test_evento_rechazado_o_repetido_no_traba_la_cola(servidor, codigo):
     _, estado = servidor
-    estado["codigo"] = 409
+    estado["codigo"] = codigo
     _lanzar(ValueError("x"))
     errores.enviar_pendientes()
     assert errores._leer("errores_pendientes.jsonl") == []

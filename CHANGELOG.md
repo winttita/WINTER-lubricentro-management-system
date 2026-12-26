@@ -17,7 +17,7 @@ y este proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - Acceso: la aplicación instalada solo acepta conexiones desde la propia PC (`build/launcher.py:start_streamlit`)
 
 ### Agregado
-- Registro de errores: los errores no controlados de cualquier pantalla se guardan junto a la base de datos, sin datos de clientes ni importes; el envío a distancia queda preparado y desactivado (`errores.py`)
+- Registro de errores: los errores no controlados de cualquier pantalla se guardan junto a la base de datos, sin datos de clientes ni importes. La app instalada los envía junto con la versión en uso; sin internet los conserva y los envía después (`errores.py`)
 - Verificación del paquete: antes de publicar se abre cada pantalla con los archivos y el Python del ZIP (`build/verify_package.py`)
 - Tests automáticos en cada pull request y antes de cada release (`.github/workflows/tests.yml`)
 
