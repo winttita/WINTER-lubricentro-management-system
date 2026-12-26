@@ -3,135 +3,76 @@ import platform
 import subprocess
 from datetime import datetime
 
+import database
 import fechas
-
-PUNTO_VENTA = "0001"
-IVA_PORCENTAJE = 0.21
 
 ESC = b'\x1b'
 GS = b'\x1d'
 
-PRINTER_NAME = None
+
+def impresora_configurada():
+    """Impresora elegida en Gestión, o None para usar la predeterminada del sistema."""
+    return database.get_config("impresora")
+
 
 def formatear_monto(monto):
     """Formatea un monto con 2 decimales."""
     return f"{float(monto):.2f}"
 
-def generar_ticket_texto(venta, items, cliente=None):
+ANCHO = 40  # columnas que entran en papel de 80 mm con la fuente normal
+
+
+def generar_comprobante_texto(venta, items, cliente=None):
     """
-    Genera el texto de un ticket simple para impresora térmica 80mm.
+    Genera el texto de un comprobante para impresora térmica de 80 mm.
+
+    Las facturas emitidas con versiones anteriores se reimprimen con el mismo
+    formato. Ninguna tiene CAE: el comprobante aclara que no es una factura.
     """
-    lineas = []
-    ancho = 40
-    
-    # Encabezado
-    lineas.append("=" * ancho)
-    lineas.append("    Centro Automotor WINTER".center(ancho))
-    lineas.append("=" * ancho)
-    lineas.append(f"Ticket #{venta['tipo_comprobante'].upper()} {venta['punto_venta']}-{venta['numero_comprobante']:08d}")
-    lineas.append(f"Fecha: {fechas.formatear_fecha_hora(venta['creado_en'])}")
-    lineas.append("-" * ancho)
-    
-    # Cliente
+    tipo = venta['tipo_comprobante'].replace('_', ' ').upper()
+    lineas = [
+        "=" * ANCHO,
+        "Centro Automotor WINTER".center(ANCHO),
+        "DOCUMENTO NO VALIDO COMO FACTURA".center(ANCHO),
+        "=" * ANCHO,
+        f"{tipo} {venta['punto_venta']}-{venta['numero_comprobante']:08d}",
+        f"Fecha: {fechas.formatear_fecha_hora(venta['creado_en'])}",
+    ]
+    if venta.get('estado') == 'anulada':
+        lineas.append("*** ANULADO ***".center(ANCHO))
+    lineas.append("-" * ANCHO)
+
     if cliente and cliente.get('nombre'):
-        lineas.append(f"Cliente: {cliente['nombre']}")
+        lineas.append(f"Cliente: {cliente['nombre']}"[:ANCHO])
         if cliente.get('telefono'):
-            lineas.append(f"Tel: {cliente['telefono']}")
+            lineas.append(f"Tel: {cliente['telefono']}"[:ANCHO])
     else:
         lineas.append("Cliente: Consumidor Final")
-    lineas.append("-" * ancho)
-    
-    # Items
-    lineas.append(f"{'Cant':>4} {'Producto':<24} {'Subtotal':>10}")
-    lineas.append("-" * ancho)
+    lineas.append("-" * ANCHO)
+
     for item in items:
-        nombre = item['producto_nombre'][:24]
-        cantidad = formatear_monto(item['cantidad'])
-        subtotal = formatear_monto(item['subtotal'])
-        lineas.append(f"{cantidad:>4} {nombre:<24} {subtotal:>10}")
-        lineas.append(f"     {item['precio_unitario']:.2f} x {cantidad}")
-    lineas.append("-" * ancho)
-    
-    # Totales
-    lineas.append(f"{'Subtotal:':<30} {formatear_monto(venta['subtotal']):>10}")
-    lineas.append(f"{'IVA (21%):':<30} {formatear_monto(venta['iva']):>10}")
-    lineas.append(f"{'TOTAL:':<30} {formatear_monto(venta['total']):>10}")
-    lineas.append("=" * ancho)
-    
-    # Método de pago
-    metodo_pago_nombre = {
-        'efectivo': 'Efectivo',
-        'tarjeta': 'Tarjeta',
-        'transferencia': 'Transferencia',
-        'cuenta_corriente': 'Cuenta Corriente'
-    }.get(venta['metodo_pago'], venta['metodo_pago'])
-    lineas.append(f"Pago: {metodo_pago_nombre}")
-    
-    if venta['metodo_pago'] == 'efectivo':
-        lineas.append("Recibido: $_______")
-        lineas.append("Vuelto: $_______")
-    
-    lineas.append("=" * ancho)
-    lineas.append("Gracias por su compra!".center(ancho))
-    lineas.append("=" * ancho)
-    lineas.append("")
-    lineas.append("")
-    
+        lineas.append(item['producto_nombre'][:ANCHO])
+        detalle = f"  {item['cantidad']:g} x {formatear_monto(item['precio_unitario'])}"
+        lineas.append(f"{detalle:<27} {formatear_monto(item['subtotal']):>12}")
+    lineas.append("-" * ANCHO)
+
+    def importe(etiqueta, monto):
+        lineas.append(f"{etiqueta:<27} {formatear_monto(monto):>12}")
+
+    if venta.get('descuento'):
+        importe("Subtotal:", venta['total'] + venta['descuento'])
+        importe("Descuento:", -venta['descuento'])
+    if venta['iva']:
+        importe("IVA 21% incluido:", venta['iva'])
+    importe("TOTAL:", venta['total'])
+    lineas.append("=" * ANCHO)
+
+    lineas.append(f"Pago: {metodo_pago_nombre(venta['metodo_pago'])}")
+    if venta.get('recibido'):
+        importe("Recibido:", venta['recibido'])
+        importe("Vuelto:", max(0.0, venta['recibido'] - venta['total']))
+    lineas += ["=" * ANCHO, "Gracias por su compra!".center(ANCHO), "=" * ANCHO, "", ""]
     return "\n".join(lineas)
-
-
-def generar_factura_a_texto(venta, items, cliente):
-    """
-    Genera texto de Factura A (simulada, sin CAE real).
-    """
-    lineas = []
-    ancho = 80
-    
-    lineas.append("=" * ancho)
-    lineas.append("    FACTURA A".center(ancho))
-    lineas.append("    Centro Automotor WINTER".center(ancho))
-    lineas.append("=" * ancho)
-    lineas.append(f"Punto de Venta: {venta['punto_venta']}  Comp. Nro: {venta['numero_comprobante']:08d}")
-    lineas.append(f"Fecha: {fechas.formatear_fecha_hora(venta['creado_en'])}")
-    lineas.append("CAE: NO DISPONIBLE (requiere integración AFIP)")
-    lineas.append("-" * ancho)
-    
-    # Datos del cliente
-    lineas.append("DATOS DEL CLIENTE:")
-    lineas.append(f"  Razón Social: {cliente.get('nombre', 'Consumidor Final')}")
-    if cliente.get('telefono'):
-        lineas.append(f"  Teléfono: {cliente['telefono']}")
-    if cliente.get('email'):
-        lineas.append(f"  Email: {cliente['email']}")
-    lineas.append("-" * ancho)
-    
-    # Items
-    lineas.append(f"{'Cant':>6} {'Descripción':<38} {'P.Unit':>12} {'Subtotal':>12}")
-    lineas.append("-" * ancho)
-    for item in items:
-        lineas.append(f"{item['cantidad']:>6.2f} {item['producto_nombre'][:38]:<38} {item['precio_unitario']:>12.2f} {item['subtotal']:>12.2f}")
-    lineas.append("-" * ancho)
-    
-    # Totales
-    lineas.append(f"{'Subtotal:':>68} {formatear_monto(venta['subtotal']):>12}")
-    lineas.append(f"{'IVA 21%:':>68} {formatear_monto(venta['iva']):>12}")
-    lineas.append(f"{'TOTAL:':>68} {formatear_monto(venta['total']):>12}")
-    lineas.append("=" * ancho)
-    lineas.append(f"Método de Pago: {metodo_pago_nombre(venta['metodo_pago'])}")
-    lineas.append("=" * ancho)
-    lineas.append("")
-    
-    return "\n".join(lineas)
-
-
-def generar_factura_b_texto(venta, items, cliente):
-    """Genera texto de Factura B (simulada)."""
-    return generar_factura_a_texto(venta, items, cliente).replace("FACTURA A", "FACTURA B")
-
-
-def generar_factura_c_texto(venta, items, cliente):
-    """Genera texto de Factura C (simulada)."""
-    return generar_factura_a_texto(venta, items, cliente).replace("FACTURA A", "FACTURA C")
 
 
 def metodo_pago_nombre(metodo):
@@ -139,7 +80,8 @@ def metodo_pago_nombre(metodo):
         'efectivo': 'Efectivo',
         'tarjeta': 'Tarjeta',
         'transferencia': 'Transferencia',
-        'cuenta_corriente': 'Cuenta Corriente'
+        'cuenta_corriente': 'Cuenta corriente',
+        'pendiente': 'Pendiente de cobro',
     }.get(metodo, metodo)
 
 
@@ -190,7 +132,7 @@ def imprimir_comprobante(texto):
         if sistema == "Windows":
             try:
                 import win32print
-                printer_name = PRINTER_NAME or win32print.GetDefaultPrinter()
+                printer_name = impresora_configurada() or win32print.GetDefaultPrinter()
                 if not printer_name:
                     return False
                 hPrinter = win32print.OpenPrinter(printer_name)
@@ -208,7 +150,7 @@ def imprimir_comprobante(texto):
 
         elif sistema == "Linux":
             try:
-                proc = subprocess.Popen(['lp', '-d', PRINTER_NAME or 'default'], stdin=subprocess.PIPE)
+                proc = subprocess.Popen(['lp', '-d', impresora_configurada() or 'default'], stdin=subprocess.PIPE)
                 proc.communicate(input=payload)
                 return proc.returncode == 0
             except Exception:
@@ -216,7 +158,7 @@ def imprimir_comprobante(texto):
 
         return False
     except Exception as e:
-        print(f"Error al imprimir en Windows: {e}")
+        print(f"Error al imprimir: {e}")
         return False
 
 
@@ -230,7 +172,7 @@ def imprimir_prueba():
     lineas.append("  PRUEBA DE IMPRESION".center(40))
     lineas.append("-" * 40)
     lineas.append(f"  Fecha: {fechas.formatear_fecha_hora(datetime.now())}")
-    lineas.append(f"  Impresora: {PRINTER_NAME or 'Default'}")
+    lineas.append(f"  Impresora: {impresora_configurada() or 'Predeterminada'}")
     lineas.append("-" * 40)
     lineas.append("  Si ves este texto, la impresora")
     lineas.append("  funciona correctamente.")
@@ -249,7 +191,7 @@ def abrir_cajon():
     if sistema == "Windows":
         try:
             import win32print
-            printer_name = PRINTER_NAME or win32print.GetDefaultPrinter()
+            printer_name = impresora_configurada() or win32print.GetDefaultPrinter()
             if not printer_name:
                 return False
             hPrinter = win32print.OpenPrinter(printer_name)
@@ -266,7 +208,7 @@ def abrir_cajon():
             return False
     elif sistema == "Linux":
         try:
-            proc = subprocess.Popen(['lp', '-d', PRINTER_NAME or 'default'], stdin=subprocess.PIPE)
+            proc = subprocess.Popen(['lp', '-d', impresora_configurada() or 'default'], stdin=subprocess.PIPE)
             proc.communicate(input=payload)
             return proc.returncode == 0
         except Exception as e:

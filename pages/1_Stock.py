@@ -2,17 +2,15 @@ import sqlite3
 import streamlit as st
 import database as db
 import fechas
+from sesion import es_encargado, requerir_login
 from style import inject_global_css, mostrar_flash, flash_exito, flash_error
 
 st.set_page_config(page_title="Stock", layout="wide")
 inject_global_css()
+requerir_login()
 mostrar_flash()
 
-if 'logged_in' not in st.session_state or not st.session_state.logged_in:
-    st.warning("⚠️ Debe iniciar sesión para acceder a esta página.")
-    st.stop()
-
-st.title("📦 Stock")
+st.title("Stock")
 
 tab_stock, tab_mov, tab_adj, tab_precios = st.tabs(["Stock Actual", "Movimientos", "Ajustes", "Aumento de Precios"])
 
@@ -29,11 +27,13 @@ with tab_stock:
     productos = db.get_productos()
 
     if not productos:
-        st.info("ℹ️ No hay productos cargados.")
+        st.info("No hay productos cargados.")
     else:
-        busqueda_lower = busqueda.strip().lower()
-        if busqueda_lower:
-            inventario = [i for i in inventario if busqueda_lower in (i[1] or '').lower()]
+        codigos = {p[0]: p[1] or "" for p in productos}
+        if busqueda.strip():
+            por_nombre = {p[0] for p in db.buscar_productos_por_nombre(busqueda)}
+            codigo = busqueda.strip().casefold()
+            inventario = [i for i in inventario if i[0] in por_nombre or codigo in codigos[i[0]].casefold()]
 
         st.metric("Productos activos", len(inventario))
 
@@ -46,17 +46,17 @@ with tab_stock:
             total_unidades += stock_actual
             valor_costo_total += valor_costo or 0
             valor_venta_total += valor_venta or 0
-            critico = "⚠️" if stock_actual <= stock_minimo else ""
+            critico = "Sí" if stock_actual <= stock_minimo else ""
             data.append({
-                "ID": pid,
+                "Código": codigos.get(pid) or "-",
                 "Nombre": nombre,
                 "Categoría": categoria or "-",
                 "Stock Actual": stock_actual,
                 "Stock Mínimo": stock_minimo,
-                "Precio Costo": f"${precio_costo:.2f}",
-                "Precio Venta": f"${precio_venta:.2f}",
-                "Valor Costo": f"${valor_costo:.2f}",
-                "Valor Venta": f"${valor_venta:.2f}",
+                "Precio Costo": f"${precio_costo or 0:,.2f}",
+                "Precio Venta": f"${precio_venta or 0:,.2f}",
+                "Valor Costo": f"${valor_costo or 0:,.2f}",
+                "Valor Venta": f"${valor_venta or 0:,.2f}",
                 "Stock Crítico": critico,
             })
 
@@ -65,11 +65,11 @@ with tab_stock:
         c2.metric("Valor al costo", f"${valor_costo_total:,.2f}")
         c3.metric("Valor a la venta", f"${valor_venta_total:,.2f}")
 
-        st.dataframe(data, use_container_width=True, hide_index=True)
+        st.dataframe(data, width="stretch", hide_index=True)
 
-        bajos = [d for d in data if d["Stock Crítico"] == "⚠️"]
+        bajos = [d for d in data if d["Stock Crítico"]]
         if bajos:
-            st.warning(f"⚠️ {len(bajos)} productos bajo stock mínimo")
+            st.warning(f"{len(bajos)} productos en stock crítico (igual o por debajo del mínimo).")
 
 
 # =============================================================================
@@ -80,12 +80,13 @@ with tab_mov:
 
     col1, col2, col3 = st.columns(3)
     with col1:
-        fecha_desde = st.date_input("Desde", value=None, key="mov_fd")
+        fecha_desde = st.date_input("Desde", value=None, format="DD/MM/YYYY", key="mov_fd")
     with col2:
-        fecha_hasta = st.date_input("Hasta", value=None, key="mov_fh")
+        fecha_hasta = st.date_input("Hasta", value=None, format="DD/MM/YYYY", key="mov_fh")
     with col3:
-        prod_opts = ["Todos"] + [f"{p[2]}" for p in productos]
-        filtro_prod = st.selectbox("Producto", prod_opts, key="mov_prod")
+        nombres_prod = {p[0]: p[2] for p in productos}
+        filtro_prod = st.selectbox("Producto", [None] + list(nombres_prod),
+                                   format_func=lambda pid: nombres_prod.get(pid, "Todos"), key="mov_prod")
 
     tipo_filtro = st.selectbox("Tipo", ["Todos", "compra", "venta", "ajuste", "devolucion", "uso_interno"], key="mov_tipo")
 
@@ -102,11 +103,9 @@ with tab_mov:
     if fecha_hasta:
         query += " AND date(m.fecha) <= date(?)"
         params.append(fecha_hasta.strftime("%Y-%m-%d"))
-    if filtro_prod != "Todos":
-        prod_id = next((p[0] for p in productos if f"{p[2]}" == filtro_prod), None)
-        if prod_id:
-            query += " AND m.producto_id = ?"
-            params.append(prod_id)
+    if filtro_prod is not None:
+        query += " AND m.producto_id = ?"
+        params.append(filtro_prod)
     if tipo_filtro != "Todos":
         query += " AND m.tipo = ?"
         params.append(tipo_filtro)
@@ -141,9 +140,9 @@ with tab_mov:
                 "Cantidad": m[3],
                 "Motivo": m[5] or "-"
             })
-        st.dataframe(data, use_container_width=True, hide_index=True)
+        st.dataframe(data, width="stretch", hide_index=True)
     else:
-        st.info("ℹ️ No hay movimientos con los filtros seleccionados.")
+        st.info("No hay movimientos con los filtros seleccionados.")
 
 
 # =============================================================================
@@ -153,20 +152,23 @@ with tab_adj:
     st.subheader("Ajustes de Stock")
     st.caption("Solo administradores y supervisores pueden hacer ajustes. Motivo obligatorio.")
 
-    if st.session_state.get('user_rol') not in ('admin', 'supervisor'):
-        st.error("❌ No tenés permisos para hacer ajustes de stock.")
-    else:
-        prod_opts_adj = {p[0]: f"{p[2]} - Stock: {p[7]}" for p in productos}
-        prod_ids_adj = list(prod_opts_adj.keys())
+    prod_opts_adj = {p[0]: f"{p[2]} - Stock: {p[7] or 0:g}" for p in productos}
+    prod_ids_adj = list(prod_opts_adj.keys())
 
+    if not es_encargado():
+        st.error("No tenés permisos para hacer ajustes de stock.")
+    elif not productos:
+        st.info("No hay productos cargados.")
+    else:
         prod_sel = st.selectbox("Producto", options=prod_ids_adj, format_func=lambda pid: prod_opts_adj[pid], key="adj_prod")
         producto_id = prod_sel
         prod_info = next((p for p in productos if p[0] == producto_id), None)
         stock_actual = float(prod_info[7]) if prod_info else 0.0
-        st.info(f"Stock actual: **{stock_actual}**")
+        st.info(f"Stock actual: **{stock_actual:g}**")
 
         with st.form("ajuste_form"):
-            stock_nuevo = st.number_input("Nuevo stock", min_value=0.0, value=stock_actual, step=1.0, key="adj_nuevo")
+            stock_nuevo = st.number_input("Nuevo stock", min_value=0.0, value=stock_actual, step=1.0,
+                                          key=f"adj_nuevo_{producto_id}_{stock_actual}")
             motivo = st.text_area("Motivo *", placeholder="Ej: Rotura, merma, inventario físico, error de carga...", height=100, key="adj_motivo")
 
             submitted = st.form_submit_button("Aplicar Ajuste", type="primary")
@@ -176,14 +178,14 @@ with tab_adj:
                 else:
                     diff = stock_nuevo - stock_actual
                     if diff == 0:
-                        flash_error("El stock no cambio.")
+                        flash_error("El stock no cambió.")
                     else:
                         try:
                             ok = db.crear_ajuste_stock(producto_id, stock_nuevo, motivo.strip(), st.session_state.user_id)
                         except sqlite3.IntegrityError:
                             ok = None
                         if ok:
-                            flash_exito(f"Ajuste aplicado correctamente: {stock_actual} → {stock_nuevo} ({diff:+.2f})")
+                            flash_exito(f"Ajuste aplicado correctamente: de {stock_actual:g} a {stock_nuevo:g} ({diff:+g})")
                             st.rerun()
                         else:
                             flash_error("Error al aplicar ajuste.")
@@ -193,9 +195,9 @@ with tab_adj:
     st.subheader("Historial de Ajustes")
     col_f1, col_f2, col_f3 = st.columns(3)
     with col_f1:
-        fd = st.date_input("Desde", value=None, key="adj_fd")
+        fd = st.date_input("Desde", value=None, format="DD/MM/YYYY", key="adj_fd")
     with col_f2:
-        fh = st.date_input("Hasta", value=None, key="adj_fh")
+        fh = st.date_input("Hasta", value=None, format="DD/MM/YYYY", key="adj_fh")
     with col_f3:
         prod_filtro = st.selectbox("Filtrar producto", ["Todos"] + prod_ids_adj, format_func=lambda pid: prod_opts_adj.get(pid, "Todos") if pid != "Todos" else "Todos", key="adj_filtro_prod")
 
@@ -219,16 +221,16 @@ with tab_adj:
                     "Motivo": a[5],
                     "Usuario": a[9]
                 })
-            st.dataframe(data, use_container_width=True, hide_index=True)
+            st.dataframe(data, width="stretch", hide_index=True)
         else:
-            st.info("ℹ️ No hay ajustes con esos filtros.")
+            st.info("No hay ajustes con esos filtros.")
 
 with tab_precios:
     st.subheader("Aumento de Precios")
     proveedores = db.get_proveedores()
     prov_dict = {p[1]: p[0] for p in proveedores}
     if not proveedores:
-        st.warning("⚠️ No hay proveedores cargados.")
+        st.warning("No hay proveedores cargados.")
     else:
         modo = st.radio("Modalidad", ["General", "Parcial"], horizontal=True)
         prov_sel = st.selectbox("Proveedor", list(prov_dict.keys()), key="aum_prov")
@@ -256,12 +258,12 @@ with tab_precios:
                 busqueda if busqueda else None
             )
             if not productos_prov:
-                st.info("ℹ️ No hay productos para este proveedor con ese filtro.")
+                st.info("No hay productos para este proveedor con ese filtro.")
             else:
                 st.write(f"Productos encontrados: {len(productos_prov)}")
                 seleccionados = []
                 for pid, pnombre, pprecio, pstock in productos_prov:
-                    if st.checkbox(f"{pnombre} - ${pprecio:.2f} - Stock: {pstock:.0f}", key=f"aum_chk_{pid}"):
+                    if st.checkbox(f"{pnombre} - \\${pprecio:,.2f} - Stock: {pstock:g}", key=f"aum_chk_{pid}"):
                         seleccionados.append(pid)
 
                 porcentaje = st.number_input("Porcentaje de aumento (%)", min_value=0.0, step=0.5, format="%.1f", key="aum_pct_par")

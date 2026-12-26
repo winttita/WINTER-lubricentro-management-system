@@ -119,7 +119,6 @@ echo [5/8] Copiando codigo fuente...
 mkdir "%STAGE%\app" 2>nul
 copy /Y "%ROOT%\app.py"       "%STAGE%\app\app.py"       >nul
 copy /Y "%ROOT%\database.py" "%STAGE%\app\database.py"  >nul
-copy /Y "%ROOT%\update_worker.py" "%STAGE%\app\update_worker.py" >nul
 xcopy /E /I /Q "%ROOT%\pages" "%STAGE%\app\pages\"      >nul
 copy /Y "%ROOT%\updater.py"      "%STAGE%\updater.py"      >nul
 copy /Y "%ROOT%\requirements.txt" "%STAGE%\requirements.txt" >nul
@@ -128,12 +127,24 @@ REM --- 6. Copiar archivos de estilo/tickets -------------------------------
 echo [6/8] Copiando assets adicionales...
 copy /Y "%ROOT%\style.py"       "%STAGE%\style.py"       >nul
 copy /Y "%ROOT%\tickets.py"     "%STAGE%\tickets.py"     >nul
+copy /Y "%ROOT%\fechas.py"      "%STAGE%\fechas.py"      >nul
+copy /Y "%ROOT%\sesion.py"      "%STAGE%\sesion.py"      >nul
+copy /Y "%ROOT%\lista_precios_pdf.py" "%STAGE%\lista_precios_pdf.py" >nul
+copy /Y "%ROOT%\centro_automotor.png" "%STAGE%\centro_automotor.png" >nul
+xcopy /E /I /Q "%ROOT%\fonts" "%STAGE%\fonts\"          >nul
 copy /Y "%ROOT%\build\icon.ico"  "%STAGE%\icon.ico"       >nul 2>nul
 
 REM --- 7. Copiar drivers de impresora ----------------------------------------
 echo [7/9] Copiando drivers de impresora...
 mkdir "%STAGE%\drivers\OCPP-80T" 2>nul
 copy /Y "%ROOT%\drivers\OCPP-80T\*" "%STAGE%\drivers\OCPP-80T\" >nul 2>nul
+
+REM --- Verificar que todas las pantallas abren -----------------------------
+"%PYDIR%\python.exe" -X utf8 "%ROOT%\build\verify_package.py" "%STAGE%"
+if errorlevel 1 (
+    echo ERROR: hay pantallas que no abren. No se genera el ZIP.
+    exit /b 1
+)
 
 REM --- 8. Empaquetar ZIP ---------------------------------------------------
 echo [8/9] Empaquetando %ZIP% ...

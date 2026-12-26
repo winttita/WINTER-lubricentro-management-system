@@ -21,3 +21,5 @@ drivers/
 # Cachés temporales de graphify (no deben commitearse)
 graphify-out/2026-*/
 graphify-out/cache/
+# Comprobantes impresos (datos de clientes)
+comprobantes/

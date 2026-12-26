@@ -3,22 +3,20 @@ import database as db
 import pandas as pd
 from datetime import datetime
 from lista_precios_pdf import generar_pdf
+from sesion import requerir_login
 from style import inject_global_css, get_logo_path
 
 st.set_page_config(page_title="Lista de Precios", layout="wide")
 inject_global_css()
+requerir_login()
 
-if 'logged_in' not in st.session_state or not st.session_state.logged_in:
-    st.warning("⚠️ Debe iniciar sesión para acceder a esta página.")
-    st.stop()
-
-st.title("📋 Lista de Precios")
+st.title("Lista de Precios")
 st.caption("Productos activos con stock. Precios de venta. Actualizada automáticamente.")
 
 productos = db.get_precios_para_lista()
 
 if not productos:
-    st.info("ℹ️ No hay productos con stock disponible para listar.")
+    st.info("No hay productos con stock disponible para listar.")
     st.stop()
 
 
@@ -47,26 +45,26 @@ for proveedor, items in grupos.items():
         data = []
         for p in items:
             data.append({
-                "Codigo": p[2] or "-",
+                "Código": p[2] or "-",
                 "Producto": p[1],
-                "Categoria": p[5] or "-",
+                "Categoría": p[5] or "-",
                 "Precio Venta": p[3],
                 "Stock": p[4],
             })
         df = pd.DataFrame(data)
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width="stretch", hide_index=True)
 
 st.divider()
 
-# --- Generacion y descarga del PDF ---
+# --- Generación y descarga del PDF ---
 pdf_bytes = generar_pdf(productos, get_logo_path())
 fecha_archivo = datetime.now().strftime("%Y%m%d")
 
 st.download_button(
-    label="📄 Descargar PDF",
+    label="Descargar PDF",
     data=pdf_bytes,
     file_name=f"lista_precios_{fecha_archivo}.pdf",
     mime="application/pdf",
-    use_container_width=True,
+    width="stretch",
 )
-st.success(f"✅ PDF generado: {len(productos)} productos de {len(grupos)} proveedores.")
+st.success(f"PDF generado: {len(productos)} productos de {len(grupos)} proveedores.")

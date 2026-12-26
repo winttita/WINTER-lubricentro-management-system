@@ -1,0 +1,72 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    env:
+      TZ: America/Argentina/Buenos_Aires
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+  # Actualiza una instalación real en Windows: el launcher compilado, el mismo
+  # Python embebido que la release y procesos de verdad.
+  actualizacion-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build launcher.exe
+        shell: pwsh
+        run: |
+          pip install pyinstaller
+          python -m PyInstaller --onefile --windowed --uac-admin --noconfirm --name LubricentroWinter `
+            --icon "$pwd\build\icon.ico" --distpath dist --workpath pyi-build --specpath pyi-spec `
+            build/launcher.py
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller fallo" }
+
+      - name: Prepare embedded Python
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://www.python.org/ftp/python/3.12.7/python-3.12.7-embed-amd64.zip" -OutFile dist/python-embed.zip
+          Expand-Archive dist/python-embed.zip dist/runtime
+          Get-ChildItem dist/runtime/python*._pth | Rename-Item -NewName { $_.Name + ".disabled" }
+          Invoke-WebRequest "https://bootstrap.pypa.io/get-pip.py" -OutFile dist/get-pip.py
+          dist/runtime/python.exe dist/get-pip.py --no-warn-script-location
+          dist/runtime/python.exe -m pip install --no-warn-script-location -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "No se pudieron instalar las dependencias" }
+
+      - name: Update and roll back a real installation
+        run: python -X utf8 build/probar_actualizacion.py dist/LubricentroWinter.exe dist/runtime
+
+      - name: Run tests on Windows
+        run: |
+          pip install -r requirements-dev.txt
+          python -X utf8 -m pytest -q -W ignore

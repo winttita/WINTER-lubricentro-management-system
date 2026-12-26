@@ -196,6 +196,54 @@ def test_backup_db_no_existe(monkeypatch, tmp_path):
     assert database.backup_db() is None
 
 
+# --- backup_diario ---
+def test_backup_diario_crea_uno_solo_por_dia(temp_db, monkeypatch, tmp_path):
+    monkeypatch.setattr(database, "BACKUP_DIR", str(tmp_path / "backups"))
+    assert database.backup_diario() is not None
+    for _ in range(15):
+        assert database.backup_diario() is None
+    assert len(os.listdir(tmp_path / "backups")) == 1
+
+
+def test_backup_diario_no_borra_dias_anteriores(temp_db, monkeypatch, tmp_path):
+    carpeta = tmp_path / "backups"
+    carpeta.mkdir()
+    monkeypatch.setattr(database, "BACKUP_DIR", str(carpeta))
+    for dia in range(1, 21):
+        (carpeta / f"lubricentro_backup_202001{dia:02d}_090000.db").write_bytes(b"x")
+    database.backup_diario()
+    assert len(os.listdir(carpeta)) == 21
+
+
+def test_backup_diario_conserva_los_ultimos_30(temp_db, monkeypatch, tmp_path):
+    carpeta = tmp_path / "backups"
+    carpeta.mkdir()
+    monkeypatch.setattr(database, "BACKUP_DIR", str(carpeta))
+    for i in range(35):
+        ruta = carpeta / f"lubricentro_backup_20200101_{i:06d}.db"
+        ruta.write_bytes(b"x")
+        os.utime(ruta, (1_577_880_000 + i, 1_577_880_000 + i))
+    nuevo = database.backup_diario()
+    quedan = os.listdir(carpeta)
+    assert len(quedan) == 30
+    assert os.path.basename(nuevo) in quedan
+
+
+def test_backup_fallido_no_deja_archivo_a_medias(temp_db, monkeypatch, tmp_path):
+    carpeta = tmp_path / "backups"
+    monkeypatch.setattr(database, "BACKUP_DIR", str(carpeta))
+
+    def falla(*args):
+        raise OSError("disco lleno")
+
+    monkeypatch.setattr(database.os, "replace", falla)
+    with pytest.raises(OSError):
+        database.backup_diario()
+    monkeypatch.undo()
+    monkeypatch.setattr(database, "BACKUP_DIR", str(carpeta))
+    assert not [f for f in os.listdir(carpeta) if f.endswith(".db")]
+
+
 # --- Funciones de Movimientos ---
 
 def _crear_producto_con_stock():

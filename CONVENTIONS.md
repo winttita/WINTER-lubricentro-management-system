@@ -55,7 +55,7 @@ El CHANGELOG sigue el formato [Keep a Changelog](https://keepachangelog.com/es-E
 Reglas:
 
 - Toda release debe tener su entrada en `CHANGELOG.md`. Prohibido publicar release sin changelog.
-- Cuando una entrada afecte a una función o archivo concreto, citar con formato `archivo:función` (ej: `updater.py:_write_update_batch`).
+- Cuando una entrada afecte a una función o archivo concreto, citar con formato `archivo:función` (ej: `updater.py:preparar_actualizacion`).
 - Citar número de issue/PR cuando exista (ej: `#42`).
 - Longitud máxima por release: ~800 palabras.
 - Prohibido emojis y signos de exclamación múltiples.
@@ -72,7 +72,7 @@ Ejemplo de entrada válida:
 
 ### Corregido
 - Reporte de ingresos/egresos: ahora cierra correctamente la conexión a la base de datos
-- Updater: función `updater.py:_write_update_batch` faltante que causaba error al instalar actualizaciones
+- Updater: función `updater.py:preparar_actualizacion` faltante que causaba error al instalar actualizaciones
 ```
 
 ## 6. Conventional Commits
