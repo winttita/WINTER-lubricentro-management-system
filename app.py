@@ -6,6 +6,7 @@ import streamlit as st
 import database as db
 import fechas
 import style
+import errores
 import updater
 from sesion import cerrar_sesion, renovar_sesion_tras_cambio_de_password, requerir_login
 
@@ -46,6 +47,7 @@ def instalar_actualizacion(info):
             updater.preparar_actualizacion(asset, info["latest_version"], progreso,
                                            lambda texto: estado.update(label=texto))
         except (updater.UpdateError, OSError) as e:
+            errores.registrar(e)
             estado.update(label="No se pudo actualizar", state="error")
             st.error(f"{e}. El sistema sigue funcionando con la versión actual.")
             return
@@ -61,6 +63,7 @@ try:
     db.backup_diario()
     respaldo_ok = True
 except Exception as e:
+    errores.registrar(e)
     respaldo_ok = False
     st.warning(f"No se pudo crear el respaldo de hoy: {e}")
 if respaldo_ok and st.session_state.user_rol == "admin":

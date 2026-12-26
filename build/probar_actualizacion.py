@@ -34,7 +34,7 @@ def armar_paquete(destino, exe, runtime, version):
     shutil.copytree(REPO / "pages", destino / "app" / "pages")
     for nombre in ("app.py", "database.py"):
         shutil.copy(REPO / nombre, destino / "app")
-    for nombre in ("style.py", "tickets.py", "fechas.py", "sesion.py", "lista_precios_pdf.py",
+    for nombre in ("errores.py", "style.py", "tickets.py", "fechas.py", "sesion.py", "lista_precios_pdf.py",
                    "centro_automotor.png", "requirements.txt"):
         shutil.copy(REPO / nombre, destino)
     codigo = (REPO / "updater.py").read_text(encoding="utf-8")
@@ -103,7 +103,8 @@ def main():
     # Datos y navegador aparte: nunca se toca nada real.
     datos = str(base / "datos")
     os.environ.update(APPDATA=datos, XDG_DATA_HOME=datos, LUBRICENTRO_PORT=str(PUERTO),
-                      LUBRICENTRO_ROOT=str(root), BROWSER="true")
+                      LUBRICENTRO_ROOT=str(root), BROWSER="true",
+                      LUBRICENTRO_SIN_ENVIO="1")
     python = str(root / "runtime" / "python.exe")
 
     print("Armando los paquetes...", flush=True)

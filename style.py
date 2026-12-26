@@ -2,6 +2,8 @@ import os
 
 import streamlit as st
 
+import errores
+
 LOGO_FILENAME = "centro_automotor.png"
 
 
@@ -22,7 +24,12 @@ def get_logo_path():
 
 
 def inject_global_css():
-    """Inyecta CSS para ocultar el mensaje 'Press Enter to submit form' de Streamlit."""
+    """Inyecta CSS para ocultar el mensaje 'Press Enter to submit form' de Streamlit.
+
+    Todas las pantallas la llaman al inicio, por eso tambien activa el registro
+    de errores.
+    """
+    errores.activar()
     st.markdown("""
     <style>
     /* Ocultar 'Press Enter to submit form' en formularios */
