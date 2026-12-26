@@ -156,7 +156,7 @@ def instalar_dependencias() -> None:
 def iniciar_streamlit():
     cmd = [PYTHON_EXE, "-X", "utf8", "-m", "streamlit", "run", APP_ENTRY,
            "--server.headless=true", "--browser.gatherUsageStats=false",
-           "--server.fileWatcherType=none",
+           "--server.fileWatcherType=none", "--client.toolbarMode=minimal",
            "--server.address", STREAMLIT_ADDRESS,
            "--server.port", str(STREAMLIT_PORT)]
     log("Iniciando: " + " ".join(cmd))

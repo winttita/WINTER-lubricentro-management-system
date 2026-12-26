@@ -1,5 +1,6 @@
 """El paquete de release debe incluir todos los modulos que usa la app."""
 import ast
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -47,3 +48,22 @@ def test_launcher_solo_escucha_en_la_propia_pc():
     launcher = (ROOT / "build" / "launcher.py").read_text(encoding="utf-8")
     assert 'STREAMLIT_ADDRESS = "127.0.0.1"' in launcher
     assert '"--server.address", STREAMLIT_ADDRESS' in launcher
+
+
+def test_las_versiones_instaladas_sirven_imagenes():
+    """streamlit 1.60 con starlette 1.10 o posterior no entrega imágenes (logo)."""
+    from starlette.responses import Response
+    from streamlit.web.server.starlette.starlette_gzip_middleware import MediaAwareGZipMiddleware
+
+    enviados = []
+
+    async def recibir():
+        return {"type": "http.request"}
+
+    async def enviar(mensaje):
+        enviados.append(mensaje["type"])
+
+    app = MediaAwareGZipMiddleware(Response(b"x" * 5000, media_type="image/png"))
+    peticion = {"type": "http", "method": "GET", "path": "/", "headers": [(b"accept-encoding", b"gzip")]}
+    asyncio.run(app(peticion, recibir, enviar))
+    assert enviados == ["http.response.start", "http.response.body"]
