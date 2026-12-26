@@ -121,6 +121,7 @@ copy /Y "%ROOT%\app.py"       "%STAGE%\app\app.py"       >nul
 copy /Y "%ROOT%\database.py" "%STAGE%\app\database.py"  >nul
 xcopy /E /I /Q "%ROOT%\pages" "%STAGE%\app\pages\"      >nul
 copy /Y "%ROOT%\updater.py"      "%STAGE%\updater.py"      >nul
+copy /Y "%ROOT%\errores.py"      "%STAGE%\errores.py"      >nul
 copy /Y "%ROOT%\requirements.txt" "%STAGE%\requirements.txt" >nul
 
 REM --- 6. Copiar archivos de estilo/tickets -------------------------------
