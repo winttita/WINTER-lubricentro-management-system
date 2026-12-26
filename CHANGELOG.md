@@ -5,6 +5,16 @@ Todas las versiones notables de este proyecto se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/),
 y este proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.6.2] - 2026-12-26
+
+### Agregado
+- Skills de pruebas para los agentes que trabajan en el repositorio: `dogfood`, `property-based-testing` y `webapp-testing` (`.claude/skills/`)
+- Pruebas de secuencias mezcladas de ventas, órdenes, compras, pagos, caja y anulaciones (`tests/test_secuencias.py`)
+
+### Corregido
+- Productos sueltos: el último resto se rechazaba por stock insuficiente después de varias ventas con decimales (`database.py:add_movimiento`, `database.py:crear_venta`)
+- Ventas: al escribir el motivo de anulación justo después de vender, el detalle se cerraba (`style.py:mostrar_flash`)
+
 ## [0.6.1] - 2026-12-26
 
 ### Agregado

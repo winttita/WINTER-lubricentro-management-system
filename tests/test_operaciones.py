@@ -193,3 +193,18 @@ def test_respaldo_externo(local, tmp_path):
     (tmp_path / "pendrive").mkdir()
     assert local.copiar_backup_externo(nombre) is True
     assert os.listdir(tmp_path / "pendrive") == [nombre]
+
+
+def test_se_puede_vender_el_ultimo_resto_de_un_producto_suelto(local):
+    local.add_producto("S1", "Suelto", "", 1, 1, "Fraccionable", 0, 10, 100, stock_inicial=0.3)
+    pid = next(p[0] for p in local.get_productos() if p[1] == "S1")
+    for _ in range(3):
+        vender(local, items=[item(pid, 0.1, 100)])
+    assert stock(local, pid) == 0
+
+
+def test_se_puede_vender_todo_el_stock_en_dos_renglones(local):
+    local.add_producto("S1", "Suelto", "", 1, 1, "Fraccionable", 0, 10, 100, stock_inicial=0.3)
+    pid = next(p[0] for p in local.get_productos() if p[1] == "S1")
+    vender(local, items=[item(pid, 0.1, 100), item(pid, 0.2, 100)])
+    assert stock(local, pid) == 0
