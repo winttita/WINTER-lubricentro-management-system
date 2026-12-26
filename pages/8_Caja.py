@@ -1,191 +1,126 @@
-import sqlite3
 import streamlit as st
+
 import database as db
 import fechas
-from style import inject_global_css, mostrar_flash, flash_exito, flash_error
+from sesion import requerir_login
+from style import flash_error, flash_exito, inject_global_css, mostrar_flash
+from tickets import metodo_pago_nombre
 
 st.set_page_config(page_title="Caja", layout="wide")
 inject_global_css()
+requerir_login()
 mostrar_flash()
 
-if 'logged_in' not in st.session_state or not st.session_state.logged_in:
-    st.warning("Debe iniciar sesión para acceder a esta página.")
-    st.stop()
+st.title("Caja")
 
-st.title("💰 Caja")
+TIPOS = {
+    'apertura': "Apertura",
+    'cierre': "Cierre",
+    'ajuste': "Ajuste manual",
+    'ingreso_venta': "Venta",
+    'cobro_orden': "Cobro de orden",
+    'cobro_cc': "Cobro de cuenta corriente",
+    'anulacion': "Anulación",
+}
 
-usuario_id = st.session_state.get('user_id')
-
-# --- Estado actual de la caja ---
+usuario_id = st.session_state.user_id
 caja = db.get_caja_abierta()
 
 if caja:
-    caja_id = caja[0]
-    saldo_inicial = caja[1]
-    saldo_actual = caja[2]
-    fecha_apertura = caja[3]
-    abierta = caja[6]
+    caja_id, saldo_inicial, saldo_actual, apertura = caja[:4]
 
-    st.success(f"✅ Caja abierta #{caja_id}")
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        st.metric("Saldo Inicial", f"${saldo_inicial:,.2f}")
-    with col2:
-        st.metric("Saldo Actual", f"${saldo_actual:,.2f}")
-    with col3:
-        fecha_str = fechas.formatear_fecha_hora(fecha_apertura) if fecha_apertura else "-"
-        st.metric("Apertura", fecha_str)
+    st.success(f"Caja #{caja_id} abierta desde el {fechas.formatear_fecha_hora(apertura)}")
+    resumen = db.get_resumen_caja(caja_id)
+    col1, col2, col3, col4, col5 = st.columns(5)
+    col1.metric("Saldo inicial", f"${saldo_inicial:,.2f}")
+    col2.metric("Cobrado en efectivo", f"${resumen['efectivo']:,.2f}")
+    col3.metric("Tarjeta", f"${resumen['tarjeta']:,.2f}")
+    col4.metric("Transferencia", f"${resumen['transferencia']:,.2f}")
+    col5.metric("Efectivo en caja", f"${saldo_actual:,.2f}")
+    st.caption("El efectivo en caja es lo que tiene que haber en el cajón. "
+               "Tarjeta y transferencia se informan aparte y no suman al cajón.")
+    if resumen.get('sin_metodo'):
+        st.warning(f"Esta caja tiene \\${resumen['sin_metodo']:,.2f} en ventas de una versión anterior, "
+                   "que no separaba por método de pago. El efectivo en caja puede incluir tarjeta o "
+                   "transferencia: contá el dinero, cerrá esta caja y abrí una nueva.")
 
     st.divider()
 
-    # --- Registrar ajuste (ingreso/egreso manual) ---
-    with st.expander("➕ Registrar ajuste manual"):
-        with st.form("ajuste_caja"):
-            ajuste_tipo = st.selectbox("Tipo de ajuste", ["Ingreso", "Egreso"])
-            monto = st.number_input("Monto", min_value=0.0, step=10.0, format="%.2f")
-            observacion = st.text_input("Observación")
-            submitted = st.form_submit_button("Registrar ajuste")
-            if submitted:
+    with st.expander("Registrar ingreso o retiro manual"):
+        with st.form("ajuste_caja", clear_on_submit=True):
+            ajuste_tipo = st.selectbox("Tipo", ["Ingreso", "Retiro"])
+            monto = st.number_input("Monto", min_value=0.0, step=100.0, format="%.2f")
+            observacion = st.text_input("Motivo *", placeholder="Ej: retiro para el banco, pago de flete")
+            if st.form_submit_button("Registrar"):
                 if monto <= 0:
                     flash_error("El monto debe ser mayor a 0.")
-                else:
-                    if ajuste_tipo == "Egreso":
-                        monto = -monto
-                    saldo_nuevo = saldo_actual + monto
-                    tipo_mov = 'ajuste'
-                    ok = db.registrar_movimiento_caja(
-                        caja_id, tipo_mov, monto, saldo_actual, saldo_nuevo, observacion, usuario_id
-                    )
-                    if ok:
-                        # Actualizar saldo_actual de la caja
-                        conn = db.get_connection()
-                        try:
-                            conn.execute("UPDATE caja SET saldo_actual = ? WHERE id = ?", (saldo_nuevo, caja_id))
-                            conn.commit()
-                        finally:
-                            conn.close()
-                        flash_exito("Ajuste registrado correctamente.")
-                        st.rerun()
-                    else:
-                        flash_error("Error al registrar el ajuste.")
-
-    st.divider()
-
-    # --- Cerrar caja ---
-    st.subheader("🔒 Cerrar caja")
-    with st.form("cerrar_caja"):
-        saldo_final = st.number_input(
-            "Saldo final (arqueo real)",
-            min_value=0.0,
-            value=float(saldo_actual),
-            step=10.0,
-            format="%.2f"
-        )
-        diferencia = saldo_final - saldo_actual
-        if abs(diferencia) < 0.01:
-            st.caption("✅ Coincide con el saldo del sistema.")
-        else:
-            st.caption(f"⚠️ Diferencia con el sistema: ${diferencia:,.2f}")
-        cerrar = st.form_submit_button("Cerrar caja")
-        if cerrar:
-            try:
-                ok = db.cerrar_caja(caja_id, saldo_final, usuario_id)
-            except sqlite3.IntegrityError:
-                ok = None
-            if ok:
-                flash_exito("Caja cerrada correctamente.")
+                if not observacion.strip():
+                    flash_error("Escribí el motivo.")
+                if ajuste_tipo == "Retiro":
+                    if monto > saldo_actual:
+                        flash_error(f"No se puede retirar más de lo que hay en caja (\\${saldo_actual:,.2f}).")
+                    monto = -monto
+                if not db.registrar_movimiento_caja(caja_id, 'ajuste', monto, saldo_actual,
+                                                    round(saldo_actual + monto, 2), observacion.strip(),
+                                                    usuario_id):
+                    flash_error("Error al registrar el movimiento.")
+                flash_exito("Movimiento registrado correctamente.")
                 st.rerun()
-            else:
-                flash_error("No se pudo cerrar la caja.")
 
+    # Fuera de un formulario para que la diferencia se actualice al escribir.
+    st.subheader("Cerrar caja")
+    contado = st.number_input("Efectivo contado", min_value=0.0, value=None, step=100.0, format="%.2f",
+                              placeholder="Contá el cajón y escribí el total", key=f"contado_{caja_id}")
+    if contado is not None:
+        diferencia = round(contado - saldo_actual, 2)
+        if abs(diferencia) < 0.01:
+            st.success("Coincide con el saldo del sistema.")
+        else:
+            st.warning(f"{'Sobran' if diferencia > 0 else 'Faltan'} \\${abs(diferencia):,.2f} "
+                       "respecto del sistema. La diferencia queda registrada en el cierre.")
+    if st.button("Cerrar caja", type="primary", disabled=contado is None):
+        if not db.cerrar_caja(caja_id, contado, usuario_id):
+            flash_error("No se pudo cerrar la caja.")
+        flash_exito(f"Caja #{caja_id} cerrada con \\${contado:,.2f}.")
+        st.rerun()
 else:
-    st.warning("⛔ No hay caja abierta.")
-    st.subheader("🔓 Abrir caja")
+    st.warning("No hay caja abierta. Las ventas que hagas ahora no quedan asentadas en ninguna caja.")
+    st.subheader("Abrir caja")
     with st.form("abrir_caja"):
-        saldo_inicial = st.number_input(
-            "Saldo inicial",
-            min_value=0.0,
-            value=0.0,
-            step=100.0,
-            format="%.2f"
-        )
-        abrir = st.form_submit_button("Abrir caja")
-        if abrir:
-            if saldo_inicial < 0:
-                flash_error("El saldo inicial no puede ser negativo.")
-            else:
-                try:
-                    nuevo_id = db.abrir_caja(float(saldo_inicial), usuario_id)
-                except sqlite3.IntegrityError:
-                    nuevo_id = None
-                if nuevo_id:
-                    flash_exito(f"Caja #{nuevo_id} abierta correctamente.")
-                    st.rerun()
-                else:
-                    flash_error("No se pudo abrir la caja.")
+        saldo_inicial = st.number_input("Efectivo inicial", min_value=0.0, step=100.0, format="%.2f")
+        if st.form_submit_button("Abrir caja", type="primary"):
+            nuevo_id = db.abrir_caja(saldo_inicial, usuario_id)
+            if not nuevo_id:
+                flash_error("No se pudo abrir la caja.")
+            flash_exito(f"Caja #{nuevo_id} abierta correctamente.")
+            st.rerun()
 
 st.divider()
 
-# --- Historial de movimientos de caja ---
-st.subheader("📋 Historial de movimientos")
+# --- Historial ---
+st.subheader("Historial de movimientos")
 
 col_f1, col_f2 = st.columns(2)
 with col_f1:
-    fecha_desde = st.date_input("Desde", value=None)
+    fecha_desde = st.date_input("Desde", value="today", format="DD/MM/YYYY", key="caja_fd")
 with col_f2:
-    tipo_filtro = st.selectbox(
-        "Tipo de movimiento",
-        ["Todos", "apertura", "cierre", "ajuste", "ingreso_venta"]
-    )
+    tipo = st.selectbox("Tipo de movimiento", [None] + list(TIPOS),
+                        format_func=lambda t: TIPOS.get(t, "Todos"), key="caja_tipo")
 
-conn = db.get_connection()
-try:
-    query = """
-        SELECT mc.id, mc.caja_id, mc.tipo, mc.monto, mc.saldo_anterior,
-               mc.saldo_nuevo, mc.observacion, mc.creado_en, u.nombre as usuario_nombre
-        FROM movimientos_caja mc
-        LEFT JOIN usuarios u ON mc.usuario_id = u.id
-        WHERE 1=1
-    """
-    params = []
-    if fecha_desde:
-        query += " AND date(mc.creado_en) >= date(?)"
-        params.append(fecha_desde)
-    if tipo_filtro != "Todos":
-        query += " AND mc.tipo = ?"
-        params.append(tipo_filtro)
-    query += " ORDER BY mc.creado_en DESC LIMIT 200"
-    movimientos = conn.execute(query, params).fetchall()
-finally:
-    conn.close()
-
+movimientos = db.get_movimientos_caja(
+    fecha_desde=fecha_desde.isoformat() if fecha_desde else None, tipo=tipo)
 if movimientos:
-    data = []
-    totales = {"ingreso_venta": 0.0, "ajuste": 0.0, "apertura": 0.0, "cierre": 0.0}
-    for m in movimientos:
-        # m: (id, caja_id, tipo, monto, saldo_anterior, saldo_nuevo, observacion, creado_en, usuario_nombre)
-        created = m[7]
-        fecha_str = fechas.formatear_fecha_hora(created) if created else "-"
-        signo = "+" if (m[3] or 0) >= 0 else ""
-        data.append({
-            "Fecha": fecha_str,
-            "Caja #": m[1],
-            "Tipo": m[2],
-            "Monto": f"{signo}${m[3] or 0:,.2f}",
-            "Saldo Anterior": f"${m[4] or 0:,.2f}",
-            "Saldo Nuevo": f"${m[5] or 0:,.2f}",
-            "Usuario": m[8] or "-",
-            "Observación": m[6] or "-",
-        })
-        totales[m[2]] = totales.get(m[2], 0.0) + float(m[3] or 0)
-    st.dataframe(data, use_container_width=True, hide_index=True)
-
-    st.divider()
-    st.subheader("📊 Resumen")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Aperturas", f"${totales.get('apertura', 0):,.2f}")
-    c2.metric("Ingresos por Venta", f"${totales.get('ingreso_venta', 0):,.2f}")
-    c3.metric("Ajustes (neto)", f"${totales.get('ajuste', 0):,.2f}")
-    c4.metric("Cierres", f"${totales.get('cierre', 0):,.2f}")
+    # m: (id, caja_id, tipo, monto, saldo_anterior, saldo_nuevo, observacion, creado_en, usuario, metodo)
+    st.dataframe([{
+        "Fecha": fechas.formatear_fecha_hora(m[7]),
+        "Caja": m[1],
+        "Tipo": TIPOS.get(m[2], m[2]),
+        "Método": metodo_pago_nombre(m[9]) if m[9] else "-",
+        "Monto": f"{'-' if m[3] < 0 else ''}${abs(m[3]):,.2f}",
+        "Efectivo anterior": f"${m[4] or 0:,.2f}",
+        "Efectivo nuevo": f"${m[5] or 0:,.2f}",
+        "Usuario": m[8] or "-",
+        "Observación": m[6] or "-",
+    } for m in movimientos], width="stretch", hide_index=True)
 else:
-    st.info("ℹ️ No hay movimientos de caja para los filtros seleccionados.")
+    st.info("No hay movimientos de caja para esos filtros.")

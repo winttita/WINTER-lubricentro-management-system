@@ -1,139 +1,140 @@
-import streamlit as st
-import database as db
-import pandas as pd
 from datetime import datetime, timedelta
+
+import pandas as pd
+import streamlit as st
+
+import database as db
+import fechas
+from sesion import requerir_login
 from style import inject_global_css
+from tickets import metodo_pago_nombre
 
 st.set_page_config(page_title="Reportes", layout="wide")
 inject_global_css()
-
-if 'logged_in' not in st.session_state or not st.session_state.logged_in:
-    st.warning("⚠️ Debe iniciar sesión para acceder a esta página.")
-    st.stop()
+requerir_login()
 
 st.title("Reportes")
 
-st.sidebar.header("Filtros")
-periodo = st.sidebar.select_slider("Periodo", options=["Hoy", "Últimos 7 días", "Últimos 30 días", "Este mes", "Todo"], value="Hoy")
 hoy = datetime.now().date()
-if periodo == "Hoy":
-    fecha_desde, fecha_hasta = hoy, hoy
-elif periodo == "Últimos 7 días":
-    fecha_desde, fecha_hasta = hoy - timedelta(days=7), hoy
-elif periodo == "Últimos 30 días":
-    fecha_desde, fecha_hasta = hoy - timedelta(days=30), hoy
-elif periodo == "Este mes":
-    fecha_desde = hoy.replace(day=1)
-    fecha_hasta = hoy
-else:
-    fecha_desde, fecha_hasta = None, None
+PERIODOS = {
+    "Hoy": hoy,
+    "Últimos 7 días": hoy - timedelta(days=6),
+    "Últimos 30 días": hoy - timedelta(days=29),
+    "Este mes": hoy.replace(day=1),
+    "Todo": None,
+}
+st.sidebar.header("Filtros")
+periodo = st.sidebar.selectbox("Período", list(PERIODOS), key="rep_periodo")
+desde = PERIODOS[periodo]
+fd = desde.isoformat() if desde else None
+fh = hoy.isoformat() if desde else None
 
-fd = fecha_desde.strftime("%Y-%m-%d") if fecha_desde else None
-fh = fecha_hasta.strftime("%Y-%m-%d") if fecha_hasta else None
+DINERO = st.column_config.NumberColumn(format="$ %.2f")
 
-tab_ventas, tab_inventario, tab_ingr_egr, tab_cc = st.tabs(["Ventas", "Inventario", "Ingresos vs Egresos", "Cta. Corriente"])
+
+def tabla(df, dinero=()):
+    st.dataframe(df, width="stretch", hide_index=True,
+                 column_config={columna: DINERO for columna in dinero})
+
+
+tab_ventas, tab_inventario, tab_ingr_egr, tab_cc = st.tabs(
+    ["Ventas", "Inventario", "Ingresos y egresos", "Cuenta corriente"])
 
 with tab_ventas:
-    st.subheader(f"Reporte de Ventas - {periodo}")
-    # Usar la nueva función que incluye ventas + ordenes
-    ventas = db.get_reporte_ventas_detallado(fecha_desde=fd, fecha_hasta=fh)
-    if ventas:
-        df = pd.DataFrame(ventas, columns=[
-            "Venta ID", "Fecha", "Tipo Comp.", "Punto Vta", "Número",
-            "Subtotal", "IVA", "Total", "Método Pago", "Cliente",
-            "Prod. ID", "Producto", "Cant.", "Precio Unit.", "Subtotal Item"
-        ])
-        for col in ["Subtotal", "IVA", "Total", "Precio Unit.", "Subtotal Item"]:
-            if col in df.columns:
-                df[col] = df[col].astype(float)
-        
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Comprobantes", df["Venta ID"].nunique())
-        c2.metric("Items vendidos", df["Cant."].sum())
-        c3.metric("Total con IVA", f"${df['Total'].sum():,.2f}")
-        c4.metric("Subtotal", f"${df['Subtotal'].sum():,.2f}")
-        st.dataframe(df, use_container_width=True, hide_index=True)
+    st.subheader(f"Ventas - {periodo}")
+    st.caption("No incluye ventas anuladas ni órdenes de servicio.")
+    filas = db.get_reporte_ventas_detallado(fecha_desde=fd, fecha_hasta=fh)
+    if filas:
+        # f: (id, fecha, tipo, punto_venta, numero, subtotal, iva, total, metodo, cliente,
+        #     producto_id, producto, cantidad, precio, subtotal_item)
+        # Hay una fila por producto: el total de cada venta se cuenta una sola vez.
+        ventas = {f[0]: f for f in filas}
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Ventas", len(ventas))
+        c2.metric("Unidades vendidas", f"{sum(f[12] for f in filas):g}")
+        c3.metric("Total vendido", f"${sum(v[7] for v in ventas.values()):,.2f}")
+
+        por_metodo = {}
+        for v in ventas.values():
+            por_metodo[v[8]] = por_metodo.get(v[8], 0) + v[7]
+        st.markdown("#### Por método de pago")
+        tabla(pd.DataFrame([{"Método": metodo_pago_nombre(m), "Total": t} for m, t in por_metodo.items()]), ["Total"])
+
+        st.markdown("#### Detalle por producto vendido")
+        tabla(pd.DataFrame([{
+            "Fecha": fechas.formatear_fecha_hora(f[1]),
+            "Comprobante": f"{f[2].replace('_', ' ').upper()} {f[3]}-{f[4]:08d}",
+            "Cliente": f[9] or "Consumidor Final",
+            "Producto": f[11],
+            "Cantidad": f[12],
+            "Precio": f[13],
+            "Subtotal": f[14],
+            "Método": metodo_pago_nombre(f[8]),
+            "Total de la venta": f[7],
+        } for f in filas]), ["Precio", "Subtotal", "Total de la venta"])
     else:
-        st.info("ℹ️ No hay ventas en el periodo seleccionado.")
+        st.info("No hay ventas en el período seleccionado.")
 
 with tab_inventario:
     st.subheader("Inventario actual")
     inventario = db.get_reporte_inventario()
     if inventario:
         df = pd.DataFrame(inventario, columns=[
-            "ID", "Nombre", "Stock Actual", "Stock Mínimo",
-            "Precio Costo", "Precio Venta", "Categoría",
-            "Valor Costo", "Valor Venta"
-        ])
-        df["Valor Costo"] = df["Valor Costo"].astype(float)
-        df["Valor Venta"] = df["Valor Venta"].astype(float)
+            "ID", "Nombre", "Stock actual", "Stock mínimo", "Precio costo", "Precio venta",
+            "Categoría", "Valor costo", "Valor venta",
+        ]).drop(columns="ID")
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Productos activos", len(df))
-        c2.metric("Total unidades en stock", df["Stock Actual"].sum())
-        c3.metric("Valor al costo", f"${df['Valor Costo'].sum():,.2f}")
-        c4.metric("Valor a la venta", f"${df['Valor Venta'].sum():,.2f}")
-        st.dataframe(df, use_container_width=True, hide_index=True)
-        st.divider()
-        st.markdown("### Productos bajo stock mínimo")
-        bajos = df[df["Stock Actual"] < df["Stock Mínimo"]][["Nombre", "Stock Actual", "Stock Mínimo"]]
+        c2.metric("Unidades en stock", f"{df['Stock actual'].sum():g}")
+        c3.metric("Valor al costo", f"${df['Valor costo'].sum():,.2f}")
+        c4.metric("Valor a la venta", f"${df['Valor venta'].sum():,.2f}")
+        tabla(df, ["Precio costo", "Precio venta", "Valor costo", "Valor venta"])
+        st.markdown("#### Productos en stock crítico")
+        bajos = df[df["Stock actual"] <= df["Stock mínimo"]][["Nombre", "Stock actual", "Stock mínimo"]]
         if bajos.empty:
-            st.success("✅ Todos los productos están por encima del stock mínimo")
+            st.success("Todos los productos están por encima del stock mínimo.")
         else:
-            st.dataframe(bajos, use_container_width=True, hide_index=True)
+            tabla(bajos)
     else:
-        st.info("ℹ️ No hay productos activos.")
+        st.info("No hay productos activos.")
 
 with tab_ingr_egr:
-    st.subheader(f"Ingresos vs Egresos - {periodo}")
-    ingresos, egresos = db.get_reporte_ingresos_egresos(
-        fecha_desde=fd, fecha_hasta=fh
-    )
+    st.subheader(f"Ingresos y egresos - {periodo}")
+    ingresos, egresos = db.get_reporte_ingresos_egresos(fecha_desde=fd, fecha_hasta=fh)
     total_ingresos = sum(i[1] or 0 for i in ingresos)
     total_egresos = sum(e[2] or 0 for e in egresos)
     balance = total_ingresos - total_egresos
     c1, c2, c3 = st.columns(3)
-    c1.metric("Total ingresos", f"${total_ingresos:,.2f}")
-    c2.metric("Total egresos", f"${total_egresos:,.2f}")
-    c3.metric("Balance", f"${balance:,.2f}", delta="Positivo" if balance >= 0 else "Negativo")
+    c1.metric("Ingresos", f"${total_ingresos:,.2f}")
+    c2.metric("Egresos", f"${total_egresos:,.2f}")
+    c3.metric("Balance", f"{'-' if balance < 0 else ''}${abs(balance):,.2f}")
+    st.caption("Incluye lo vendido a cuenta corriente y las órdenes pendientes de cobro, aunque todavía no "
+               "se hayan cobrado. Los egresos son las compras a proveedores con IVA.")
 
     col1, col2 = st.columns(2)
     with col1:
-        st.markdown("#### Ingresos (Órdenes de servicio)")
+        st.markdown("#### Ingresos (ventas y órdenes de servicio)")
         if ingresos:
-            df_i = pd.DataFrame(
-                [{"Fecha": i[2], "Cliente": i[0], "Monto": i[1]} for i in ingresos]
-            )
-            st.dataframe(df_i, use_container_width=True, hide_index=True)
+            tabla(pd.DataFrame([{"Fecha": fechas.formatear_fecha_hora(i[2]), "Concepto": i[0], "Monto": i[1]}
+                                for i in ingresos]), ["Monto"])
         else:
-            st.info("ℹ️ Sin ingresos en el periodo.")
+            st.info("Sin ingresos en el período.")
     with col2:
-        st.markdown("#### Egresos (Compras de stock)")
+        st.markdown("#### Egresos (compras de stock)")
         if egresos:
-            df_e = pd.DataFrame(
-                [{"Fecha": e[3], "Producto": e[0], "Cantidad": e[1], "Monto": e[2]} for e in egresos]
-            )
-            st.dataframe(df_e, use_container_width=True, hide_index=True)
+            tabla(pd.DataFrame([{"Fecha": fechas.formatear_fecha_hora(e[3]), "Producto": e[0],
+                                 "Cantidad": e[1], "Monto": e[2]} for e in egresos]), ["Monto"])
         else:
-            st.info("ℹ️ Sin egresos en el periodo.")
+            st.info("Sin egresos en el período.")
 
 with tab_cc:
-    st.subheader("Clientes con Cuenta Corriente")
-    clientes_deuda = db.get_clientes_con_deuda()
-    if clientes_deuda:
-        df_cc = pd.DataFrame(clientes_deuda, columns=["ID", "Nombre", "Teléfono", "Email", "Deuda Total", "Antigüedad (días)", "Último movimiento"])
-        df_cc["Deuda Total"] = df_cc["Deuda Total"].astype(float)
-        st.dataframe(df_cc, use_container_width=True, hide_index=True)
-        
-        st.divider()
-        st.markdown("### Detalle de movimientos")
-        cliente_sel = st.selectbox("Ver movimientos de:", ["Seleccionar..."] + [c[1] for c in clientes_deuda])
-        if cliente_sel != "Seleccionar...":
-            cli_id = next((c[0] for c in clientes_deuda if c[1] == cliente_sel), None)
-            movs = db.get_movimientos_cuenta_corriente(cli_id)
-            if movs:
-                df_m = pd.DataFrame(movs, columns=["ID", "Venta ID", "Monto", "Saldo Ant.", "Saldo Nvo.", "Fecha", "Tipo Comp.", "Punto Vta", "Número", "Tipo Mov.", "Método Pago", "Observación"])
-                st.dataframe(df_m, use_container_width=True, hide_index=True)
-            else:
-                st.info("ℹ️ Sin movimientos")
+    st.subheader("Clientes con deuda")
+    deudores = db.get_clientes_con_deuda()
+    if deudores:
+        tabla(pd.DataFrame([{
+            "Cliente": d[1], "Teléfono": d[2] or "-", "Deuda": d[4], "Días sin movimientos": d[5] or 0,
+            "Último movimiento": fechas.formatear_fecha_hora(d[6]),
+        } for d in deudores]), ["Deuda"])
+        st.caption("El detalle de cada cliente está en Cuenta Corriente.")
     else:
-        st.info("ℹ️ No hay clientes con deuda.")
+        st.info("No hay clientes con deuda.")

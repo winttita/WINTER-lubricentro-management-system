@@ -10,7 +10,13 @@ permissions:
   issues: write
 
 jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   build-windows:
+    needs: tests
     runs-on: windows-latest
     steps:
       - name: Checkout code
@@ -32,6 +38,15 @@ jobs:
           VERSION=${GITHUB_REF#refs/tags/v}
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
           echo "VERSION=$VERSION" >> $GITHUB_ENV
+        shell: bash
+
+      - name: Check that the tag matches APP_VERSION
+        run: |
+          APP=$(python -c "import updater; print(updater.APP_VERSION)")
+          if [ "$APP" != "$VERSION" ]; then
+            echo "El tag es v$VERSION pero APP_VERSION es $APP. La app ofreceria actualizarse sin parar."
+            exit 1
+          fi
         shell: bash
 
       - name: Set version env
@@ -171,8 +186,10 @@ jobs:
           Copy-Item requirements.txt $STAGE/ -ErrorAction Stop
           
           # Copy additional assets
-          Copy-Item style.py $STAGE/ -ErrorAction SilentlyContinue
-          Copy-Item tickets.py $STAGE/ -ErrorAction SilentlyContinue
+          Copy-Item style.py $STAGE/ -ErrorAction Stop
+          Copy-Item tickets.py $STAGE/ -ErrorAction Stop
+          Copy-Item fechas.py $STAGE/ -ErrorAction Stop
+          Copy-Item sesion.py $STAGE/ -ErrorAction Stop
           Copy-Item lista_precios_pdf.py $STAGE/ -ErrorAction Stop
           Copy-Item build/icon.ico $STAGE/icon.ico -ErrorAction SilentlyContinue
           Copy-Item centro_automotor.png $STAGE/centro_automotor.png -ErrorAction Stop
@@ -234,6 +251,11 @@ jobs:
             exit 1
           }
           Get-ChildItem $TMP -Recurse | ForEach-Object { Write-Host "  $($_.FullName) - $($_.Length) bytes" }
+          # Abre cada pantalla con el Python y los archivos del propio paquete.
+          & "$TMP/runtime/python.exe" -X utf8 build/verify_package.py $TMP
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hay pantallas del paquete que no abren"
+          }
           Remove-Item -Recurse -Force $TMP
           Write-Host "ZIP verification complete"
 
@@ -299,9 +321,9 @@ jobs:
                       $BODY += "- Paquete ZIP autónomo para Windows (sin dependencias externas)`n"
                       $BODY += "- Verificación automática de actualizaciones integrada`n`n"
                       $BODY += "### Cómo actualizar`n"
-                      $BODY += "La aplicación verifica automáticamente nuevas versiones al iniciar. Si hay una actualización disponible, se descargará y aplicará automáticamente al cerrar la aplicación.`n`n"
+                      $BODY += "En la pantalla de inicio, a la izquierda, apretar Actualizar ahora. El sistema descarga la versión nueva, se cierra y se vuelve a abrir solo.`n`n"
                      $BODY += "### Descarga manual`n"
-                     $BODY += "Descarga el archivo `LubricentroWinter.zip`, extrae y ejecuta `LubricentroWinter.exe`."          
+                     $BODY += "Descarga el archivo LubricentroWinter.zip, extrae y ejecuta LubricentroWinter.exe."          
           $BODY | Out-File -FilePath release_notes.md -Encoding utf8
                       "body_path=release_notes.md" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
