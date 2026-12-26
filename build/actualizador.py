@@ -151,8 +151,12 @@ class Actualizador:
         """La versión nueva arrancó: se descarta la anterior."""
         if self.fase() == "probando":
             self.log(f"Versión {self.estado().get('version')} instalada correctamente.")
+            if os.path.isdir(self.nuevo) and not os.listdir(self.nuevo):
+                os.rmdir(self.nuevo)
             self._borrar_estado()
-            self.limpiar()
+            # Desde acá la app ya puede estar preparando otra actualización en
+            # .updates/nuevo: solo se borra lo anterior.
+            self._borrar_anteriores()
 
     def rechazar(self):
         """La versión nueva no arrancó: vuelve la anterior."""
@@ -163,8 +167,15 @@ class Actualizador:
         self._volver_atras(estado.get("entradas", []))
         self._abandonar("La versión nueva no arrancó y se restauró la anterior.")
 
+    def _borrar_anteriores(self):
+        if os.path.isdir(self.dir):
+            for nombre in os.listdir(self.dir):
+                if nombre.startswith("anterior"):
+                    shutil.rmtree(os.path.join(self.dir, nombre), ignore_errors=True)
+
     def limpiar(self):
-        """Borra restos de actualizaciones terminadas y del mecanismo viejo."""
+        """Borra restos de actualizaciones terminadas y del mecanismo viejo.
+        Solo se puede usar antes de abrir la app."""
         if self.fase():
             return
         for ruta in (os.path.join(self.dir, "pending_update"), os.path.join(self.dir, "update_retry"),
@@ -180,9 +191,6 @@ class Actualizador:
         if os.path.isdir(runtime_old) and not os.path.isfile(os.path.join(runtime, "pythonw.exe")):
             shutil.rmtree(runtime, ignore_errors=True)
             self._mover(runtime_old, runtime)
-        carpetas = [runtime_old]
-        if os.path.isdir(self.dir):
-            carpetas += [os.path.join(self.dir, n) for n in os.listdir(self.dir)
-                         if n == "nuevo" or n.startswith("anterior")]
-        for carpeta in carpetas:
+        for carpeta in (runtime_old, self.nuevo):
             shutil.rmtree(carpeta, ignore_errors=True)
+        self._borrar_anteriores()

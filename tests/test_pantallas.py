@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import tickets
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.fixture
 def abrir(local, monkeypatch, tmp_path):
+    st.cache_data.clear()
     monkeypatch.setattr(updater, "check_for_update", lambda: None)
     monkeypatch.setattr(tickets, "imprimir_comprobante", lambda texto: True)
     monkeypatch.setattr(tickets, "COMPROBANTES_DIR", str(tmp_path / "comprobantes"))
@@ -78,6 +80,38 @@ def test_usuario_desactivado_pierde_la_sesion(abrir, local):
     at = abrir("pages/7_Ventas.py", user_id=2, token=token)
     local.actualizar_usuario(2, "Ana", "operador", False)
     assert [t.label for t in ejecutar(at).text_input] == ["Usuario", "Contraseña"]
+
+
+# --- Botón de actualización ---
+
+@pytest.mark.parametrize("falla", [None, "La descarga se cortó"])
+def test_boton_actualizar(abrir, local, monkeypatch, falla):
+    import os
+    import time
+    cierres, pedidos = [], []
+
+    def preparar(asset, version, progreso, etapa):
+        pedidos.append((asset["name"], version))
+        etapa("Descargando...")
+        progreso(50, 100)
+        if falla:
+            raise updater.UpdateError(falla)
+
+    at = abrir("app.py")
+    monkeypatch.setattr(updater, "check_for_update", lambda: {
+        "latest_version": "9.9.9", "release_url": "https://example.com",
+        "assets": [{"name": "LubricentroWinter.zip", "size": 100}]})
+    monkeypatch.setattr(updater, "instalable", lambda: True)
+    monkeypatch.setattr(updater, "preparar_actualizacion", preparar)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    monkeypatch.setattr(os, "_exit", cierres.append)
+    at = ejecutar(boton(at, "Buscar actualizaciones").click())
+    respaldos = len(local.listar_backups())
+    at = ejecutar(boton(at, "Actualizar ahora").click())
+    assert pedidos == [("LubricentroWinter.zip", "9.9.9")]
+    assert cierres == ([] if falla else [0])
+    assert (falla in errores(at)) if falla else ("se vuelve a abrir solo" in exitos(at))
+    assert len(local.listar_backups()) >= respaldos
 
 
 # --- Ventas ---

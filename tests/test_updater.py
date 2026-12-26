@@ -6,10 +6,8 @@ import io
 import os
 import sys
 import shutil
-import tempfile
 import zipfile
 import sqlite3
-from unittest import mock
 
 import pytest
 
@@ -354,6 +352,25 @@ def test_version_que_no_arranca_se_descarta(instalacion, tmp_path, monkeypatch):
     assert _leer(instalacion) == antes
     assert act.fase() is None
     assert "no arrancó" in updater.ultimo_error()
+
+
+def test_confirmar_no_borra_la_actualizacion_siguiente(instalacion, tmp_path, monkeypatch):
+    asset = _publicar(monkeypatch, tmp_path)
+    updater.preparar_actualizacion(asset, "2.0.0")
+    act = _actualizador(instalacion)
+    act.aplicar()
+    real = shutil.rmtree
+
+    def lento(ruta, **kwargs):
+        if str(ruta).endswith("anterior"):  # mientras borra lo viejo, la app prepara otra
+            monkeypatch.setattr(shutil, "rmtree", real)
+            updater.preparar_actualizacion(asset, "3.0.0")
+        real(ruta, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", lento)
+    act.confirmar()
+    assert act.estado()["version"] == "3.0.0"
+    assert act.aplicar() is True
 
 
 def test_limpia_restos_del_mecanismo_viejo(instalacion):
