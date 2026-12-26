@@ -25,6 +25,8 @@ def main() -> int:
     data_dir = tempfile.mkdtemp(prefix="lubricentro_verify_")
     os.environ["APPDATA"] = data_dir
     os.environ["XDG_DATA_HOME"] = data_dir
+    # La verificacion no debe figurar como un uso real del sistema.
+    os.environ["LUBRICENTRO_SIN_ENVIO"] = "1"
 
     # Mismas rutas de importacion que `python -m streamlit run app/app.py`.
     sys.path[0] = str(root)
