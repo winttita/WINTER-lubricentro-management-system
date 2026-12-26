@@ -5,6 +5,11 @@ Todas las versiones notables de este proyecto se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/),
 y este proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.6.1] - 2026-12-26
+
+### Agregado
+- Aviso de errores a distancia: la app instalada envía la versión en uso y los errores no controlados, sin datos de clientes ni importes. Sin internet los conserva y los envía después (`errores.py`)
+
 ## [0.6.0] - 2026-12-26
 
 ### Agregado
@@ -15,7 +20,6 @@ y este proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - Configuración: usuarios, impresora, respaldos, restauración y copia a una carpeta externa (`pages/11_Configuracion.py`)
 - Compras: elección de precios con IVA, sin IVA o sin discriminar, y aviso cuando sube el costo (`pages/8_Compras.py`)
 - Productos: buscador y reactivación de productos desactivados (`pages/3_Productos.py`)
-- Aviso de errores a distancia: la app instalada envía la versión en uso y los errores no controlados, sin datos de clientes ni importes. Sin internet los conserva y los envía después (`errores.py`)
 - Verificación del paquete: antes de publicar se abre cada pantalla con los archivos y el Python del ZIP (`build/verify_package.py`)
 - Tests automáticos en cada pull request y antes de cada release, incluida una actualización real en Windows (`.github/workflows/tests.yml`, `build/probar_actualizacion.py`)
 
