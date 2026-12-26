@@ -2,14 +2,17 @@
 Sistema de actualizaciones automáticas vía GitHub Releases.
 
 Flujo:
-  1. get_latest_release() consulta la API de GitHub y devuelve la última release.
-  2. compare_versions() compara la versión actual con la última disponible.
-  3. download_asset() descarga el .exe (o zip) de la release a una carpeta temporal.
-  4. apply_update() renombra el binario descargado para reemplazar al actual y
-     deja un script (update_lock) para que se aplique al reiniciar.
+  1. check_for_update() compara la versión instalada con la última release.
+  2. preparar_actualizacion() descarga el ZIP, lo verifica, lo descomprime en
+     .updates/nuevo y deja .updates/estado.json con la fase "pendiente".
+  3. La app se cierra. El launcher (build/actualizador.py) reemplaza los archivos,
+     abre la versión nueva y, si no arranca, vuelve a la anterior.
 
-Convención de versiones: semver (x.y.z), sin prefijo 'v' en los nombres de tag
-GitHub usa 'v0.1.0' pero se normaliza quitando la 'v' inicial.
+Este módulo nunca toca los archivos instalados: hasta que el launcher hace el
+cambio, un error o un corte de luz no afecta a la versión en uso.
+
+Convención de versiones: semver (x.y.z), sin prefijo 'v'. GitHub usa 'v0.1.0'
+pero se normaliza quitando la 'v' inicial.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import os
 import re
 import sys
 import shutil
+import http.client
 import urllib.request
 import urllib.error
 import json
@@ -31,7 +35,7 @@ from typing import Optional, Tuple
 GITHUB_REPO = os.environ.get("LUBRICENTRO_REPO", "winttita/WINTER-lubricentro-management-system")
 
 # Versión actual de la aplicación. Se compara contra el tag de la última release.
-APP_VERSION = "0.5.7"
+APP_VERSION = "0.6.0"
 
 # Nombre esperado del asset (el .exe) dentro de la release. Si se cambia, basta
 # con editar esta constante. Se busca por substring (ej: "LubricentroWinter.exe"
@@ -39,17 +43,26 @@ APP_VERSION = "0.5.7"
 ASSET_NAME_HINT = "LubricentroWinter"
 
 # Timeout de red para las peticiones a la API (segundos).
-NETWORK_TIMEOUT = 15
+NETWORK_TIMEOUT = 10
 
-# Carpeta local donde se guardan descargas e información de actualización.
-UPDATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".updates")
+# Carpeta de la instalación y carpeta de trabajo de las actualizaciones.
+# Los nombres de abajo los comparte con build/actualizador.py.
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+UPDATE_DIR = os.path.join(ROOT_DIR, ".updates")
+CARPETA_NUEVO = "nuevo"
+ARCHIVO_ESTADO = "estado.json"
+ARCHIVO_ERROR = "ultimo_error.txt"
 
-# Archivo de marca dejado por el updater para que el launcher aplique el cambio
-# al próximo inicio. Contiene la ruta absoluta del binario descargado.
-UPDATE_LOCK = os.path.join(UPDATE_DIR, "pending_update")
+LAUNCHER_NAME = "LubricentroWinter.exe"
 
-# Máximo tamaño de descarga permitido (bytes) - 300 MB.
-# El release .zip con runtime empaquetado puede pesar ~150 MB.
+# Sin estos archivos el paquete no sirve y no se intenta instalar.
+ARCHIVOS_REQUERIDOS = (
+    LAUNCHER_NAME,
+    os.path.join("app", "app.py"),
+    os.path.join("runtime", "pythonw.exe"),
+)
+
+# Máximo tamaño de descarga permitido: 500 MB. El paquete pesa unos 150 MB.
 MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024
 
 # --- Excepciones -----------------------------------------------------------
@@ -149,8 +162,8 @@ def get_latest_release() -> Optional[dict]:
         if e.code == 404:
             return None
         raise UpdateError(f"GitHub devolvió HTTP {e.code}: {e.reason}")
-    except urllib.error.URLError as e:
-        raise UpdateError(f"No se pudo conectar a GitHub: {e.reason}")
+    except (OSError, http.client.HTTPException) as e:
+        raise UpdateError(f"No se pudo conectar a GitHub: {getattr(e, 'reason', e)}")
     except json.JSONDecodeError as e:
         raise UpdateError(f"Respuesta JSON inválida: {e}")
 
@@ -249,14 +262,16 @@ def download_asset(asset: dict, dest_dir: str = UPDATE_DIR,
                     f.write(chunk)
                     if progress_callback:
                         progress_callback(downloaded, total if total else None)
-    except urllib.error.URLError as e:
-        # Limpiar archivo parcial
+            if total and downloaded != total:
+                raise UpdateError("La descarga se cortó antes de terminar. Probá de nuevo")
+    except (OSError, http.client.HTTPException) as e:
+        # URLError y los cortes de conexión a mitad de la descarga.
         if os.path.exists(part_path):
             try:
                 os.unlink(part_path)
             except OSError:
                 pass
-        raise UpdateError(f"Error descargando update.zip: {e.reason}")
+        raise UpdateError(f"Error descargando la actualización: {getattr(e, 'reason', e)}")
     except Exception:
         if os.path.exists(part_path):
             try:
@@ -269,31 +284,7 @@ def download_asset(asset: dict, dest_dir: str = UPDATE_DIR,
     return dest_path
 
 
-# --- Aplicación ------------------------------------------------------------
-
-
-def apply_update(downloaded_path: str, expected_sha256: Optional[str] = None) -> str:
-    if expected_sha256:
-        if not _verify_checksum(downloaded_path, expected_sha256):
-            raise UpdateError("Checksum SHA256 no coincide - posible archivo corrupto o manipulado")
-
-    if not _verify_zip_integrity(downloaded_path):
-        raise UpdateError("El archivo ZIP descargado está corrupto o es inválido")
-
-    os.makedirs(UPDATE_DIR, exist_ok=True)
-
-    zip_abs = os.path.abspath(downloaded_path)
-    with open(UPDATE_LOCK, "w", encoding="utf-8") as f:
-        f.write(zip_abs + "\n")
-
-    retry_path = os.path.join(UPDATE_DIR, "update_retry")
-    with open(retry_path, "w", encoding="utf-8") as f:
-        f.write("0\n")
-
-    root = os.path.dirname(UPDATE_DIR)
-    _write_update_batch_secure(root, zip_abs)
-    return UPDATE_LOCK
-
+# --- Preparación ------------------------------------------------------------
 
 def _extract_zip_safe(zip_path: str, dest_dir: str) -> None:
     """
@@ -315,108 +306,73 @@ def _extract_zip_safe(zip_path: str, dest_dir: str) -> None:
         zf.extractall(dest_dir)
 
 
-def _write_update_batch_secure(root: str, zip_path: str) -> str:
-    bat_path = os.path.join(root, "update.bat")
-    launcher_name = "LubricentroWinter.exe"
-    zip_abs = os.path.abspath(zip_path)
-
-    bat_content = rf"""@echo off
-setlocal enabledelayedexpansion
-
-set ROOT=%~dp0
-set ZIP_PATH={zip_abs}
-set LAUNCHER={launcher_name}
-
-if exist "%ROOT%\.updates\pending_update" del "%ROOT%\.updates\pending_update" 2>nul
-
-echo [UPDATE] Cerrando LubricentroWinter...
-taskkill /F /IM "%LAUNCHER%" >nul 2>&1
-
-timeout /t 3 /nobreak >nul 2>&1 <nul
-
-echo [UPDATE] Respaldando binario actual...
-if exist "%ROOT%\%LAUNCHER%" (
-    copy /Y "%ROOT%\%LAUNCHER%" "%ROOT%\%LAUNCHER%.bak" >nul 2>&1
-)
-
-echo [UPDATE] Respaldando runtime actual...
-if exist "%ROOT%\runtime.old" rmdir /S /Q "%ROOT%\runtime.old" 2>nul
-if exist "%ROOT%\runtime" rename "%ROOT%\runtime" "runtime.old"
-
-echo [UPDATE] Extrayendo actualizacion...
-tar -xf "%ZIP_PATH%" -C "%ROOT%"
-if errorlevel 1 (
-    echo [UPDATE] tar fallo, intentando con PowerShell Expand-Archive...
-    powershell -Command "Expand-Archive -Path '%ZIP_PATH%' -DestinationPath '%ROOT%' -Force" >nul 2>&1
-)
-if errorlevel 1 goto FAIL
-
-if not exist "%ROOT%\%LAUNCHER%" (
-    echo [ERROR] %LAUNCHER% no encontrado en el zip.
-    if exist "%ROOT%\%LAUNCHER%.bak" (
-        copy /Y "%ROOT%\%LAUNCHER%.bak" "%ROOT%\%LAUNCHER%" >nul 2>&1
-    )
-    goto FAIL
-)
-
-echo [UPDATE] Limpieza...
-if exist "%ROOT%\runtime.old" rmdir /S /Q "%ROOT%\runtime.old" 2>nul
-if exist "%ROOT%\%LAUNCHER%.bak" del "%ROOT%\%LAUNCHER%.bak" 2>nul
-if exist "%ZIP_PATH%" del "%ZIP_PATH%" 2>nul
-if exist "%ROOT%\.updates\pending_update" del "%ROOT%\.updates\pending_update" 2>nul
-if exist "%ROOT%\.updates\update_retry" del "%ROOT%\.updates\update_retry" 2>nul
-
-echo [UPDATE] Iniciando nueva version...
-start "" "%ROOT%\%LAUNCHER%"
-(goto) 2>nul & del "%~f0"
-exit /b 0
-
-:FAIL
-if exist "%ZIP_PATH%" del "%ZIP_PATH%" 2>nul
-echo [ERROR] Fallo la actualizacion. Restaurando respaldo...
-if exist "%ROOT%\runtime.old" (
-    if exist "%ROOT%\runtime" rmdir /S /Q "%ROOT%\runtime" 2>nul
-    rename "%ROOT%\runtime.old" "runtime"
-)
-if exist "%ROOT%\%LAUNCHER%.bak" (
-    copy /Y "%ROOT%\%LAUNCHER%.bak" "%ROOT%\%LAUNCHER%" >nul 2>&1
-    del "%ROOT%\%LAUNCHER%.bak" 2>nul
-)
-if not exist "%ROOT%\_logs" mkdir "%ROOT%\_logs" 2>nul
-echo [%date% %time%] ERROR: update fallo - %ZIP_PATH% >> "%ROOT%\_logs\update_error.log"
-exit /b 1
-"""
-    with open(bat_path, "w", encoding="utf-8", newline="\r\n") as f:
-        f.write(bat_content)
-    return bat_path
+def instalable() -> bool:
+    """True si la app corre desde una instalación con launcher, que es quien
+    aplica la actualización. Desde el código fuente no se puede."""
+    return os.path.isfile(os.path.join(ROOT_DIR, LAUNCHER_NAME))
 
 
-def rollback_pending_update() -> bool:
-    """Elimina la marca de actualización pendiente. Útil si el checkeo falla."""
+def ultimo_error() -> Optional[str]:
+    """Motivo por el que falló la última instalación, o None."""
     try:
-        if os.path.exists(UPDATE_LOCK):
-            os.remove(UPDATE_LOCK)
-            return True
+        with open(os.path.join(UPDATE_DIR, ARCHIVO_ERROR), encoding="utf-8") as f:
+            return f.read().strip() or None
     except OSError:
-        return False
-    return False
+        return None
 
 
 def clear_update_dir() -> None:
-    """Elimina archivos temporales de descargas anteriores para ahorrar disco."""
-    if not os.path.isdir(UPDATE_DIR):
-        return
-    for entry in os.listdir(UPDATE_DIR):
-        path = os.path.join(UPDATE_DIR, entry)
-        if path == UPDATE_LOCK:
-            continue
-        try:
-            if os.path.isfile(path):
-                os.remove(path)
-            elif os.path.isdir(path):
-                shutil.rmtree(path)
-        except OSError:
-            pass
+    """Borra lo que haya quedado de intentos anteriores."""
+    shutil.rmtree(UPDATE_DIR, ignore_errors=True)
+
+
+def preparar_actualizacion(asset: dict, version: str, progress_callback=None,
+                           etapa_callback=None) -> None:
+    """Descarga y deja lista una actualización para que la instale el launcher.
+
+    `etapa_callback(texto)` informa el paso en curso. Lanza UpdateError si algo
+    falla; en ese caso no queda nada pendiente.
+    """
+    avisar = etapa_callback or (lambda texto: None)
+    if not instalable():
+        raise UpdateError("Esta copia no se puede actualizar sola")
+    os.makedirs(UPDATE_DIR, exist_ok=True)
+    estado = os.path.join(UPDATE_DIR, ARCHIVO_ESTADO)
+    nuevo = os.path.join(UPDATE_DIR, CARPETA_NUEVO)
+    try:
+        for ruta in (estado, os.path.join(UPDATE_DIR, ARCHIVO_ERROR)):
+            if os.path.exists(ruta):
+                os.remove(ruta)
+        if os.path.isdir(nuevo):
+            shutil.rmtree(nuevo)
+
+        avisar("Descargando la actualización...")
+        zip_path = download_asset(asset, UPDATE_DIR, progress_callback)
+
+        avisar("Verificando la descarga...")
+        algoritmo, _, esperado = (asset.get("digest") or "").partition(":")
+        if algoritmo == "sha256" and not _verify_checksum(zip_path, esperado):
+            raise UpdateError("La descarga no coincide con el archivo publicado. Probá de nuevo")
+        if not _verify_zip_integrity(zip_path):
+            raise UpdateError("El archivo descargado está dañado. Probá de nuevo")
+
+        avisar("Descomprimiendo. Puede tardar un minuto...")
+        _extract_zip_safe(zip_path, nuevo)
+        faltan = [r for r in ARCHIVOS_REQUERIDOS if not os.path.isfile(os.path.join(nuevo, r))]
+        if faltan:
+            raise UpdateError(f"El paquete está incompleto: falta {', '.join(faltan)}")
+        os.remove(zip_path)
+
+        # Se escribe al final: recién ahora hay algo para instalar.
+        with open(estado + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"fase": "pendiente", "version": version, "intentos": 0}, f)
+        os.replace(estado + ".tmp", estado)
+    except OSError as e:
+        shutil.rmtree(nuevo, ignore_errors=True)
+        raise UpdateError(f"No se pudo guardar la actualización: {e}")
+    except UpdateError:
+        shutil.rmtree(nuevo, ignore_errors=True)
+        raise
 
 
 # --- Orquestación ----------------------------------------------------------
@@ -437,7 +393,7 @@ def check_for_update(current_version: str = APP_VERSION) -> Optional[dict]:
         return {
             "current_version": current_version,
             "latest_version": latest_tag.lstrip("vV"),
-            "release_notes": release.get("body", "").strip(),
+            "release_notes": (release.get("body") or "").strip(),
             "release_url": release.get("html_url", ""),
             "assets": release.get("assets", []),
         }
@@ -465,11 +421,12 @@ def _main() -> int:
     asset = find_asset({"assets": update["assets"]})
     if asset:
         print(f"Asset encontrado: {asset['name']} ({asset['size']} bytes)")
-        print("Descargando...")
-        path = download_asset(asset)
-        apply_update(path)
-        print(f"Descarga lista en: {path}")
-        print("Reiniciá la aplicación para aplicar la actualización.")
+        try:
+            preparar_actualizacion(asset, update["latest_version"], etapa_callback=print)
+        except UpdateError as e:
+            print(f"Error: {e}")
+            return 1
+        print("Cerrá la aplicación para instalar la actualización.")
     return 0
 
 

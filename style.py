@@ -40,24 +40,50 @@ def inject_global_css():
     """, unsafe_allow_html=True)
 
 
+def _flash(tipo, mensaje):
+    st.session_state.setdefault("flash", []).append((tipo, mensaje))
+
+
 def flash_exito(mensaje):
     """Guarda un mensaje de exito para mostrar en el proximo render."""
-    st.session_state["flash"] = ("success", mensaje)
+    _flash("success", mensaje)
     st.toast(mensaje)
 
 
+def flash_aviso(mensaje):
+    """Guarda una advertencia para mostrar en el proximo render."""
+    _flash("warning", mensaje)
+
+
 def flash_error(mensaje):
-    """Guarda un mensaje de error y fuerza el rerun para mostrarlo."""
-    st.session_state["flash"] = ("error", mensaje)
+    """Guarda un mensaje de error y fuerza el rerun para mostrarlo.
+
+    No usar dentro de un callback de widget: ahi alcanza con flash_error_callback.
+    """
+    _flash("error", mensaje)
     st.rerun()
 
 
+def flash_error_callback(mensaje):
+    """Igual que flash_error, para callbacks (Streamlit ya vuelve a ejecutar la pagina)."""
+    _flash("error", mensaje)
+
+
 def mostrar_flash():
-    """Muestra el mensaje flash pendiente (exito/error) y lo limpia."""
-    if "flash" in st.session_state and st.session_state["flash"]:
-        tipo, mensaje = st.session_state["flash"]
-        if tipo == "success":
-            st.success(mensaje)
-        elif tipo == "error":
-            st.error(mensaje)
-        st.session_state["flash"] = None
+    """Muestra los mensajes pendientes y los limpia."""
+    for tipo, mensaje in st.session_state.pop("flash", []):
+        {"success": st.success, "warning": st.warning, "error": st.error}[tipo](mensaje)
+
+
+def etiquetas_clientes(clientes):
+    """Devuelve {id: etiqueta}. Si hay nombres repetidos agrega telefono y numero."""
+    nombres = [c[1].strip().casefold() for c in clientes]
+    etiquetas = {}
+    for c in clientes:
+        etiqueta = c[1]
+        if nombres.count(c[1].strip().casefold()) > 1:
+            etiqueta += f" - {c[2] or 'sin tel.'} (N.º {c[0]})"
+        if len(c) > 4 and not c[4]:
+            etiqueta += " (inactivo)"
+        etiquetas[c[0]] = etiqueta
+    return etiquetas

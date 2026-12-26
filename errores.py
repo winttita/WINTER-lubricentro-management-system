@@ -25,6 +25,7 @@ import uuid
 from datetime import datetime, timezone
 
 import database as db
+import updater
 from updater import APP_VERSION
 
 # Destino del envio (API REST de Supabase). Vacios: solo registro local.
@@ -97,8 +98,10 @@ def _describir(ex: BaseException) -> dict:
         if ruta.startswith(RAIZ + os.sep) and "site-packages" not in ruta:
             relativa = os.path.relpath(ruta, RAIZ).replace(os.sep, "/")
             propios.append(f"{relativa}:{cuadro.lineno} en {cuadro.name}")
-    # Los mensajes de estos errores de SQLite solo nombran tablas y columnas.
-    seguro = isinstance(ex, (sqlite3.OperationalError, sqlite3.IntegrityError))
+    # Estos mensajes solo nombran tablas y columnas, o el paso de la
+    # actualizacion que fallo.
+    seguro = isinstance(ex, (sqlite3.OperationalError, sqlite3.IntegrityError,
+                             updater.UpdateError))
     return _evento("error", type(ex).__name__, str(ex)[:300] if seguro else "",
                    "\n".join(propios)[-4000:])
 
@@ -180,6 +183,7 @@ def activar() -> None:
         _activado = True
     logging.getLogger("streamlit.error_util").addHandler(_Captura(logging.WARNING))
     try:
-        _encolar(_evento("inicio"))
+        # Si la ultima actualizacion no se instalo, el motivo viaja aca.
+        _encolar(_evento("inicio", detalle=(updater.ultimo_error() or "")[:300]))
     except Exception:
         pass

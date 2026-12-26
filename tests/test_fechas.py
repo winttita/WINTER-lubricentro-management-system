@@ -77,7 +77,7 @@ def test_ticket_venta_formatea_fecha_utc_a_local():
             "metodo_pago": "efectivo",
             "creado_en": "2026-08-01 14:30:45",
         }
-        texto = tickets.generar_ticket_texto(venta, [], None)
+        texto = tickets.generar_comprobante_texto(venta, [], None)
         assert "Fecha: 01/08/2026 11:30" in texto
         assert "2026-08-01 14:30:45" not in texto
     finally:

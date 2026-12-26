@@ -129,6 +129,7 @@ echo [6/8] Copiando assets adicionales...
 copy /Y "%ROOT%\style.py"       "%STAGE%\style.py"       >nul
 copy /Y "%ROOT%\tickets.py"     "%STAGE%\tickets.py"     >nul
 copy /Y "%ROOT%\fechas.py"      "%STAGE%\fechas.py"      >nul
+copy /Y "%ROOT%\sesion.py"      "%STAGE%\sesion.py"      >nul
 copy /Y "%ROOT%\lista_precios_pdf.py" "%STAGE%\lista_precios_pdf.py" >nul
 copy /Y "%ROOT%\centro_automotor.png" "%STAGE%\centro_automotor.png" >nul
 xcopy /E /I /Q "%ROOT%\fonts" "%STAGE%\fonts\"          >nul

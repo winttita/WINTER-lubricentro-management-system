@@ -71,6 +71,11 @@ def test_error_de_base_conserva_el_mensaje():
     assert errores._leer("errores.jsonl")[0]["detalle"] == "no such column: cobrado"
 
 
+def test_falla_de_actualizacion_conserva_el_motivo():
+    _lanzar(errores.updater.UpdateError("La descarga se corto"))
+    assert errores._leer("errores.jsonl")[0]["detalle"] == "La descarga se corto"
+
+
 def test_error_repetido_se_registra_una_vez():
     for _ in range(3):
         _lanzar(ValueError("x"))

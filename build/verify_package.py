@@ -10,7 +10,6 @@ una base de datos temporal. Devuelve 1 si alguna pantalla lanza una excepcion.
 import os
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 
@@ -34,11 +33,14 @@ def main() -> int:
     os.chdir(data_dir)
 
     import database as db
+    import updater
     from streamlit.testing.v1 import AppTest
 
     if app_dir not in Path(db.__file__).resolve().parents:
         print(f"database.py no se cargo desde el paquete: {db.__file__}")
         return 1
+
+    updater.check_for_update = lambda: None  # sin consultar GitHub
 
     # Datos minimos para que las paginas no se detengan por falta de carga.
     db.init_db()
@@ -62,8 +64,6 @@ def main() -> int:
         at.session_state["user_nombre"] = "Prueba"
         at.session_state["user_username"] = "admin"
         at.session_state["user_rol"] = "admin"
-        # Evita la consulta a GitHub durante la verificacion.
-        at.session_state["_update_check_cache"] = {"info": None, "timestamp": time.time()}
         at.run()
         if at.exception:
             fallas += 1

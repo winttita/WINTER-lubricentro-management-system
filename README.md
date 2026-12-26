@@ -4,7 +4,7 @@
 Proyecto de sistema de gestión de stock y punto de venta (POS) para el lubricentro familiar, desarrollado bajo requerimientos específicos para optimizar el control de inventario y servicios.
 
 ## Estado del Proyecto
-Finalizada la Fase 1 (Infraestructura), Fase 2 (Gestión de Inventario: Productos, Categorías, Proveedores), Fase 3 (Movimientos de Stock), Fase 4 (Gestión de Clientes, Vehículos y Servicios) y Fase 5 (Reportes). La versión actual es **v0.5.7**.
+Finalizada la Fase 1 (Infraestructura), Fase 2 (Gestión de Inventario: Productos, Categorías, Proveedores), Fase 3 (Movimientos de Stock), Fase 4 (Gestión de Clientes, Vehículos y Servicios) y Fase 5 (Reportes). La versión actual es **v0.6.0**.
 
 ## Estructura Técnica
 - **Framework:** Streamlit
@@ -12,7 +12,7 @@ Finalizada la Fase 1 (Infraestructura), Fase 2 (Gestión de Inventario: Producto
 - **Módulos:**
   - `database.py`: Lógica de datos y persistencia.
   - `app.py`: Dashboard principal con métricas y navegación.
-  - `pages/0_Gestion.py`: Gestión general (usuarios, impresora térmica).
+  - `pages/0_Gestion.py`: Clientes, vehículos, proveedores y servicios.
   - `pages/1_Stock.py`: Control de stock y ajustes.
   - `pages/2_Cuenta_Corriente.py`: Cuenta corriente de clientes.
   - `pages/3_Productos.py`: Gestión de productos (incluye generación de códigos F).
@@ -22,38 +22,35 @@ Finalizada la Fase 1 (Infraestructura), Fase 2 (Gestión de Inventario: Producto
   - `pages/8_Compras.py`: Gestión de compras a proveedores con carrito y escaneo.
   - `pages/9_Reportes.py`: Reportes de ventas, inventario y balance ingresos vs egresos.
   - `pages/10_ListaPrecios.py`: Generación de lista de precios en PDF.
+  - `pages/11_Configuracion.py`: Impresora, usuarios y respaldos.
+  - `sesion.py`: Inicio de sesión compartido por todas las pantallas.
   - `tickets.py`: Generación e impresión de tickets en impresoras térmicas ESC/POS.
   - `fechas.py`: Normalización y formato de fechas y horas.
   - `style.py`: Estilos, logo y mensajes persistentes (flash/toast).
   - `lista_precios_pdf.py`: Generación de PDF de lista de precios.
   - `updater.py`: Checkeo y descarga de actualizaciones desde GitHub Releases.
-  - `update.bat`: Script de aplicación de la actualización generado dinámicamente.
-  - `build/launcher.py`: Launcher de Windows que arranca la app y aplica actualizaciones con recuperación ante fallos.
+  - `build/launcher.py`: Launcher de Windows que arranca la app.
+  - `build/actualizador.py`: Reemplazo de la versión instalada, con vuelta atrás si algo falla.
   - `tests/`: Suite de tests (unitarios, compilación, migración legacy, basados en propiedades).
-
-## Release v0.5.6
-
-- Ventas: campo unificado de búsqueda que resuelve código de barras escaneado o nombre y agrega el producto al carrito
-- Compras: campo de escaneo de código de barras que rellena el producto y autocompleta el precio costo
-- Productos: botón "Generar código F" (F0001, F0002...) para productos sin código de barras físico
-- Ventas: checkbox "Imprimir ticket" por venta (marcado por defecto)
-- Tickets: fechas normalizadas a hora local con formato DD/MM/AAAA HH:MM
-- Carteles: mensajes de éxito/error persistentes tras el submit en todos los formularios
-- Migración de DB legacy preservando datos, autenticación con scrypt, backup consistente con API de SQLite
-- Actualización del nombre del local a "Centro Automotor WINTER" con logo propio
 
 ## Próximos Pasos
 - Mejoras futuras y feedback de usuarios.
 
 ## Actualizaciones Remotas
-La aplicación consulta automáticamente GitHub Releases al iniciar (con caché de 1 hora) y muestra un aviso en el sidebar si hay una versión más nueva. El usuario puede descargarla con un botón; al reiniciar, el launcher aplica el cambio mediante un proceso silencioso.
 
-- **Flujo de actualización:**
-  1. Al hacer clic en "Descargar e instalar actualización", `updater.py` descarga el ZIP (con verificación de integridad y checksum) y genera `update.bat`.
-  2. El launcher, al reiniciar, ejecuta el proceso de extracción segura (con validación anti path-traversal), respalda el ejecutable anterior y reemplaza los archivos.
-  3. Si la actualización queda a medio aplicar, el launcher restaura el backup en el próximo arranque (máximo 3 reintentos).
-  4. No se muestran ventanas de cmd/PowerShell; todo el proceso es automático e invisible para el usuario.
-  5. En caso de error, se registra en `_logs/update_error.log`.
+### Publicar una versión (desde cualquier PC)
+1. Cambiar `APP_VERSION` en `updater.py` y agregar la sección en `CHANGELOG.md`.
+2. Unir los cambios en `main` y crear el tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. GitHub Actions corre las pruebas, arma el paquete, abre cada pantalla y publica la release. Si algo falla, no se publica.
+
+### Instalarla en el local
+En la pantalla de inicio aparece el aviso (se consulta una vez por hora, o con "Buscar actualizaciones"). Al apretar "Actualizar ahora":
+1. `updater.py` crea un respaldo, descarga el ZIP, comprueba su SHA-256 y lo descomprime en `.updates/nuevo`. La versión en uso no se toca.
+2. La app se cierra y el launcher mueve la versión instalada a `.updates/anterior` y pone la nueva en su lugar.
+3. Se abre la versión nueva. Si no arranca, vuelve la anterior y la pantalla de inicio muestra el motivo.
+4. Si se corta la luz en el medio, se completa al volver a abrir.
+
+El detalle queda en `_logs/launcher.log` y `_logs/streamlit.log`. Hasta la v0.5.6 el mecanismo era otro y podía fallar: el paso a la v0.6.0 se hace una sola vez a mano, descargando el ZIP.
 
 - **Base de datos:** Reside siempre en el directorio de datos de usuario (`%APPDATA%\LubricentroWinter\` en Windows o `~/.local/share/LubricentroWinter/` en Linux), garantizando que las actualizaciones no sobrescriban ni pierdan los datos.
 
@@ -78,7 +75,7 @@ El script:
 Subir ese .zip a una nueva GitHub Release (tag `vX.Y.Z`) para que la app lo detecte como actualización.
 
 ### Cambiar la versión actual
-Editá `APP_VERSION` en `updater.py` antes de compilar/release.
+Editá `APP_VERSION` en `updater.py` antes de compilar/release. Tiene que coincidir con el tag: si no, la release se cancela.
 
 ## Impresora Térmica
 
@@ -102,6 +99,7 @@ compatibles con ESC/POS (OCPP-80T, EPSON TM-T20, etc.).
 ## Tests
 
 ```bash
+pip install -r requirements-dev.txt
 pytest
 ```
 
