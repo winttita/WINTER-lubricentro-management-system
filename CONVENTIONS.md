@@ -146,21 +146,24 @@ Reglas:
 
 - El `.zip` debe generarse desde un working tree limpio (sin archivos stale).
 - Actualizar `APP_VERSION` en `updater.py` antes de compilar.
-- Resultado: `dist/LubricentroWinter_vX.Y.Z.zip`.
-- Adjuntar ese `.zip` a la GitHub Release del tag `vX.Y.Z` correspondiente.
+- Resultado: `dist/LubricentroWinter.zip`, sin la versión en el nombre.
+- Para publicar no hace falta subirlo: GitHub Actions arma el `.zip` y lo adjunta a la release al crear el tag `vX.Y.Z`.
 - No subir el `.zip` a `main`; vive solo en la release.
 
 ## 9. Higiene del repo
 
 No commitear:
 
-- Backups y archivos temporales: `*.backup`, `*.backup2`, `*.with_my_updates`, `stash.patch`.
+- Backups y archivos temporales: `*.backup`, `*.backup2`, `*.bak`, `*.with_my_updates`, `stash.patch`.
 - Base de datos local: `lubricentro.db`.
-- Salidas de build: `dist/`, `build_launcher/`, `.updates/`, `_logs/`.
+- Salidas de build: `dist/`, `build_launcher/`, `build/LubricentroWinter/`, `*.spec`, `.updates/`, `_logs/`.
 - Caches de Python: `__pycache__/`, `.pytest_cache/`.
 - Entorno virtual: `venv/`.
+- Cachés y copias por fecha de graphify: `graphify-out/cache/`, `graphify-out/2026-*/`.
 
 Estos patrones están reflejados en `.gitignore`.
+
+Los planes y notas de versiones ya publicadas van en `docs/historial/`, no en la carpeta principal.
 
 Si se necesita un archivo temporal para trabajo intermedio, guardarlo fuera del repo (en `/tmp` o subDirectorio no trackeado) y borrarlo al terminar.
 
