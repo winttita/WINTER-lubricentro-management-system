@@ -289,7 +289,9 @@ jobs:
           Write-Host "Previous tag: $PREV_TAG"
           
           # Get commits since last tag
-          $COMMITS = git log $PREV_TAG..HEAD --pretty=format:"- %s (%h)" --no-merges
+          # Las comillas son necesarias: sin ellas PowerShell separa el rango en dos
+          # argumentos y git no devuelve ningun commit.
+          $COMMITS = (git log "$PREV_TAG..HEAD" --pretty=format:"- %s (%h)" --no-merges) -join "`n"
           if (-not $COMMITS) { $COMMITS = "- Sin commits nuevos desde $PREV_TAG" }
           
           $VERSION = $env:RELEASE_VERSION
