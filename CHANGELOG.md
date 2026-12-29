@@ -5,6 +5,19 @@ Todas las versiones notables de este proyecto se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/),
 y este proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Cambiado
+- README: instalación, impresora, respaldos, aviso de errores y desarrollo, según el funcionamiento actual
+- Convenciones: las notas de versiones anteriores van en `docs/historial/`, y se actualiza la lista de archivos que no se suben (`CONVENTIONS.md`)
+- Convenciones: los commits van a nombre de Federico Winter, sin agentes como coautores, y las ramas llevan un nombre descriptivo (`CONVENTIONS.md`, `AGENTS.md`)
+
+### Corregido
+- Release: la descripción decía "Sin commits nuevos" aunque los hubiera (`.github/workflows/release.yml`)
+
+### Removido
+- Restos de compilación, cachés de graphify y copias viejas de `release.yml` que estaban en el repositorio
+
 ## [0.6.2] - 2026-12-26
 
 ### Agregado

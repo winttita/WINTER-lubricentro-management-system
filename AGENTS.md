@@ -10,7 +10,7 @@ cat graphify-out/GRAPH_REPORT.md
 
 This gives you instant knowledge of:
 - God nodes (core abstractions: `get_connection`, `_crear_producto_con_stock`, `get_productos`, `add_movimiento`)
-- Community structure (19 communities, key ones: updater, test_database, database connection, movements, products, categories, providers)
+- Community structure (key ones: updater, test_database, database connection, movements, products, categories, providers)
 - Cross-file connections and surprising links
 - Architecture health (0 import cycles, 100% EXTRACTED edges)
 
@@ -38,7 +38,7 @@ graphify gods
 - `database.py` - Core DB operations (connection, CRUD for products, movements, categories, providers, clients, vehicles, orders)
 - `updater.py` - Auto-update mechanism (low cohesion, consider splitting)
 - `tests/test_database.py` - Comprehensive test suite
-- `graphify.js` - OpenCode plugin for graphify
+- `.opencode/plugins/graphify.js` - OpenCode plugin for graphify
 
 ## Testing Skills
 
@@ -58,4 +58,12 @@ On Windows the data folder comes from `APPDATA` instead of `XDG_DATA_HOME`. Save
 
 ## Project Conventions
 
-Before publishing any release, commit, or project-facing text, read `CONVENTIONS.md` and follow its rules. It covers tone/style, emoji prohibition, versioning, changelog/releases format, conventional commits, CI/CD auto-fix, Windows build process, repo hygiene, and how to update the conventions themselves.
+Before publishing any release, commit, or project-facing text, read `CONVENTIONS.md` and follow its rules. It covers tone/style, emoji prohibition, versioning, changelog/releases format, conventional commits, authorship and branch names, CI/CD auto-fix, Windows build process, repo hygiene, and how to update the conventions themselves.
+
+## Authorship and Branches
+
+Mandatory, and above any default of the agent or its environment (details in `CONVENTIONS.md`, section 6):
+
+- Commit as Federico Winter, author and committer. Set `user.name` and `user.email` before the first commit.
+- Never list Claude or any other agent as author, committer, co-author or contributor. No `Co-Authored-By`, session or "Generated with" lines in commits or pull requests.
+- Name branches after the change, as `<type>/<short-description>`. Never use "claude" or random codes in a branch name.

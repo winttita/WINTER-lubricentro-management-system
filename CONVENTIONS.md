@@ -75,7 +75,9 @@ Ejemplo de entrada válida:
 - Updater: función `updater.py:preparar_actualizacion` faltante que causaba error al instalar actualizaciones
 ```
 
-## 6. Conventional Commits
+## 6. Commits, autoría y ramas
+
+### Conventional Commits
 
 Los mensajes de commit siguen [Conventional Commits](https://www.conventionalcommits.org/) en español:
 
@@ -110,6 +112,30 @@ Ejemplos inválidos:
 Arreglé el bug del updater ;)
 Actualicé cosas varias
 ```
+
+### Autoría
+
+- Todos los commits llevan a Federico Winter como autor y como committer, también los que prepara un agente de IA.
+- Ningún agente (Claude u otro) figura como autor, committer, coautor ni contributor. No se agregan líneas `Co-Authored-By`, `Claude-Session`, "Generated with Claude Code" ni similares en commits o pull requests.
+- Antes del primer commit en una copia nueva del repositorio, el agente configura la identidad:
+
+```
+git config user.name "Federico Winter"
+git config user.email "winterfedericoexe@gmail.com"
+```
+
+- Antes de cada push, revisar autor, committer y mensaje: `git log origin/main..HEAD --format='%an | %cn | %B'`.
+- Al unir un pull request con squash, revisar que el mensaje final no sume coautores.
+
+### Ramas
+
+- El nombre describe el cambio: `<tipo>/<descripcion-corta>`, en minúsculas, sin tildes y con guiones. Se usan los mismos tipos que en los commits.
+- El nombre nunca incluye "claude", el de otra herramienta ni códigos al azar. Si el entorno del agente propone una rama así, se crea otra con un nombre descriptivo.
+- Una rama por tema. Se borra después de unir su pull request.
+
+Ejemplos válidos: `fix/stock-productos-sueltos`, `docs/readme-y-limpieza-repositorio`.
+
+Ejemplo inválido: `claude/project-thread-xe2bpd`.
 
 ## 7. CI/CD — Auto-corrección de builds fallidos
 
@@ -146,21 +172,24 @@ Reglas:
 
 - El `.zip` debe generarse desde un working tree limpio (sin archivos stale).
 - Actualizar `APP_VERSION` en `updater.py` antes de compilar.
-- Resultado: `dist/LubricentroWinter_vX.Y.Z.zip`.
-- Adjuntar ese `.zip` a la GitHub Release del tag `vX.Y.Z` correspondiente.
+- Resultado: `dist/LubricentroWinter.zip`, sin la versión en el nombre.
+- Para publicar no hace falta subirlo: GitHub Actions arma el `.zip` y lo adjunta a la release al crear el tag `vX.Y.Z`.
 - No subir el `.zip` a `main`; vive solo en la release.
 
 ## 9. Higiene del repo
 
 No commitear:
 
-- Backups y archivos temporales: `*.backup`, `*.backup2`, `*.with_my_updates`, `stash.patch`.
+- Backups y archivos temporales: `*.backup`, `*.backup2`, `*.bak`, `*.with_my_updates`, `stash.patch`.
 - Base de datos local: `lubricentro.db`.
-- Salidas de build: `dist/`, `build_launcher/`, `.updates/`, `_logs/`.
+- Salidas de build: `dist/`, `build_launcher/`, `build/LubricentroWinter/`, `*.spec`, `.updates/`, `_logs/`.
 - Caches de Python: `__pycache__/`, `.pytest_cache/`.
 - Entorno virtual: `venv/`.
+- Cachés y copias por fecha de graphify: `graphify-out/cache/`, `graphify-out/2026-*/`.
 
 Estos patrones están reflejados en `.gitignore`.
+
+Los planes y notas de versiones ya publicadas van en `docs/historial/`, no en la carpeta principal.
 
 Si se necesita un archivo temporal para trabajo intermedio, guardarlo fuera del repo (en `/tmp` o subDirectorio no trackeado) y borrarlo al terminar.
 
