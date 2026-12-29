@@ -108,11 +108,20 @@ ROLES_VALIDOS = ('admin', 'supervisor', 'operador')
 PASSWORD_INICIAL = "winter1234"
 PASSWORD_LARGO_MINIMO = 6
 
+# Decimales con los que se guarda el stock.
+DECIMALES_CANTIDAD = 6
+
 DURACION_SESION = timedelta(hours=12)
 
 TIPOS_MOVIMIENTO_CAJA = (
     'apertura', 'cierre', 'ajuste', 'ingreso_venta', 'cobro_orden', 'cobro_cc', 'anulacion',
 )
+
+def _redondear_cantidad(valor):
+    """Quita el residuo de la suma binaria (0.3 - 0.1 - 0.1 = 0.0999...).
+    Sin esto, el último resto de un producto suelto figura como insuficiente."""
+    return round(valor, DECIMALES_CANTIDAD)
+
 
 def _num_finito(valor):
     """Valida que valor sea un numero finito (rechaza NaN, Inf y no numericos)."""
@@ -1087,7 +1096,7 @@ def add_movimiento(producto_id, tipo, cantidad, motivo, fecha=None, conn=None):
         else:  # ajuste
             delta = cantidad  # cantidad puede ser positivo o negativo
 
-        nuevo_stock = stock_actual + delta
+        nuevo_stock = _redondear_cantidad(stock_actual + delta)
         if not math.isfinite(nuevo_stock) or nuevo_stock < 0:
             # No hay suficiente stock o el resultado no es un numero valido
             return False
@@ -2236,7 +2245,8 @@ def crear_venta(cliente_id, tipo_comprobante, items, metodo_pago, usuario_id, de
             stock_actual = float(row[0])
             nombre = row[1]
             tipo_unidad = row[2]
-            acumulado_stock[item['producto_id']] = acumulado_stock.get(item['producto_id'], 0.0) + cantidad
+            acumulado_stock[item['producto_id']] = _redondear_cantidad(
+                acumulado_stock.get(item['producto_id'], 0.0) + cantidad)
             if stock_actual < acumulado_stock[item['producto_id']]:
                 return None, None, f"Stock insuficiente de \"{nombre}\": solicitado {acumulado_stock[item['producto_id']]}, disponible {stock_actual}"
             
@@ -2534,8 +2544,8 @@ def crear_compra(proveedor_id, items, observaciones="", modo_iva='sumar'):
 
             # Actualizar stock del producto
             conn.execute("""
-                UPDATE productos SET stock_actual = stock_actual + ? WHERE id = ?
-            """, (item['cantidad'], item['producto_id']))
+                UPDATE productos SET stock_actual = ROUND(stock_actual + ?, ?) WHERE id = ?
+            """, (item['cantidad'], DECIMALES_CANTIDAD, item['producto_id']))
 
             # Actualizar precio_costo con el precio de compra actual
             conn.execute("""
@@ -2624,7 +2634,7 @@ def anular_compra(compra_id):
                 conn.rollback()
                 return False
             stock_actual = float(row[0])
-            stock_resultante = stock_actual - total_restar
+            stock_resultante = _redondear_cantidad(stock_actual - total_restar)
             if not _num_finito(stock_resultante) or stock_resultante < 0:
                 conn.rollback()
                 return False
@@ -2632,8 +2642,8 @@ def anular_compra(compra_id):
         # Revertir stock y registrar como devolucion (no ajuste)
         for producto_id, cantidad in items:
             conn.execute("""
-                UPDATE productos SET stock_actual = stock_actual - ? WHERE id = ?
-            """, (cantidad, producto_id))
+                UPDATE productos SET stock_actual = ROUND(stock_actual - ?, ?) WHERE id = ?
+            """, (cantidad, DECIMALES_CANTIDAD, producto_id))
 
             conn.execute("""
                 INSERT INTO movimientos_stock (producto_id, tipo, cantidad, fecha, motivo)
