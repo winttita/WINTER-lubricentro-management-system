@@ -70,9 +70,14 @@ def flash_error_callback(mensaje):
 
 
 def mostrar_flash():
-    """Muestra los mensajes pendientes y los limpia."""
-    for tipo, mensaje in st.session_state.pop("flash", []):
-        {"success": st.success, "warning": st.warning, "error": st.error}[tipo](mensaje)
+    """Muestra los mensajes pendientes y los limpia.
+
+    El contenedor existe siempre: si apareciera y desapareciera con el mensaje, los
+    elementos de abajo cambiarían de lugar y los desplegables abiertos se cerrarían.
+    """
+    with st.container():
+        for tipo, mensaje in st.session_state.pop("flash", []):
+            {"success": st.success, "warning": st.warning, "error": st.error}[tipo](mensaje)
 
 
 def etiquetas_clientes(clientes):

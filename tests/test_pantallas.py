@@ -280,3 +280,11 @@ def test_el_ticket_entra_en_el_papel():
     assert max(len(linea) for linea in texto.splitlines()) <= tickets.ANCHO
     assert "NO VALIDO COMO FACTURA" in texto
     assert "Vuelto:" in texto
+
+
+def test_el_mensaje_no_corre_los_elementos_de_la_pantalla(abrir):
+    """Si los corre, el navegador cierra los desplegables abiertos al desaparecer el mensaje."""
+    sin_mensaje = abrir("pages/7_Ventas.py")
+    con_mensaje = abrir("pages/7_Ventas.py", flash=[("success", "Listo"), ("warning", "Ojo")])
+    assert exitos(con_mensaje) == "Listo"
+    assert len(con_mensaje.main.children) == len(sin_mensaje.main.children)

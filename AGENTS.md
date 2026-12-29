@@ -40,6 +40,22 @@ graphify gods
 - `tests/test_database.py` - Comprehensive test suite
 - `graphify.js` - OpenCode plugin for graphify
 
+## Testing Skills
+
+Installed in `.claude/skills/`. Use them when changing or reviewing the app:
+
+- `property-based-testing`: business rules in `database.py`. Extend the state machine in `tests/test_secuencias.py` when adding an operation that moves stock, cash or customer debt.
+- `dogfood`: exploratory pass over the screens in a real browser, before a release. Needs the `agent-browser` CLI.
+- `webapp-testing`: Playwright scripts to reproduce a screen bug that `AppTest` cannot show.
+
+Never run them against the shop's database. Start the app with a temporary data folder and with error reporting off:
+
+```bash
+XDG_DATA_HOME=$(mktemp -d) LUBRICENTRO_SIN_ENVIO=1 streamlit run app.py --server.port 8599 --server.headless true
+```
+
+On Windows the data folder comes from `APPDATA` instead of `XDG_DATA_HOME`. Save reports outside the repository.
+
 ## Project Conventions
 
 Before publishing any release, commit, or project-facing text, read `CONVENTIONS.md` and follow its rules. It covers tone/style, emoji prohibition, versioning, changelog/releases format, conventional commits, CI/CD auto-fix, Windows build process, repo hygiene, and how to update the conventions themselves.
