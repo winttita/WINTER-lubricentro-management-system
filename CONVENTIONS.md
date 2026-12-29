@@ -75,7 +75,9 @@ Ejemplo de entrada válida:
 - Updater: función `updater.py:preparar_actualizacion` faltante que causaba error al instalar actualizaciones
 ```
 
-## 6. Conventional Commits
+## 6. Commits, autoría y ramas
+
+### Conventional Commits
 
 Los mensajes de commit siguen [Conventional Commits](https://www.conventionalcommits.org/) en español:
 
@@ -110,6 +112,30 @@ Ejemplos inválidos:
 Arreglé el bug del updater ;)
 Actualicé cosas varias
 ```
+
+### Autoría
+
+- Todos los commits llevan a Federico Winter como autor y como committer, también los que prepara un agente de IA.
+- Ningún agente (Claude u otro) figura como autor, committer, coautor ni contributor. No se agregan líneas `Co-Authored-By`, `Claude-Session`, "Generated with Claude Code" ni similares en commits o pull requests.
+- Antes del primer commit en una copia nueva del repositorio, el agente configura la identidad:
+
+```
+git config user.name "Federico Winter"
+git config user.email "winterfedericoexe@gmail.com"
+```
+
+- Antes de cada push, revisar autor, committer y mensaje: `git log origin/main..HEAD --format='%an | %cn | %B'`.
+- Al unir un pull request con squash, revisar que el mensaje final no sume coautores.
+
+### Ramas
+
+- El nombre describe el cambio: `<tipo>/<descripcion-corta>`, en minúsculas, sin tildes y con guiones. Se usan los mismos tipos que en los commits.
+- El nombre nunca incluye "claude", el de otra herramienta ni códigos al azar. Si el entorno del agente propone una rama así, se crea otra con un nombre descriptivo.
+- Una rama por tema. Se borra después de unir su pull request.
+
+Ejemplos válidos: `fix/stock-productos-sueltos`, `docs/readme-y-limpieza-repositorio`.
+
+Ejemplo inválido: `claude/project-thread-xe2bpd`.
 
 ## 7. CI/CD — Auto-corrección de builds fallidos
 

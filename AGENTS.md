@@ -58,4 +58,12 @@ On Windows the data folder comes from `APPDATA` instead of `XDG_DATA_HOME`. Save
 
 ## Project Conventions
 
-Before publishing any release, commit, or project-facing text, read `CONVENTIONS.md` and follow its rules. It covers tone/style, emoji prohibition, versioning, changelog/releases format, conventional commits, CI/CD auto-fix, Windows build process, repo hygiene, and how to update the conventions themselves.
+Before publishing any release, commit, or project-facing text, read `CONVENTIONS.md` and follow its rules. It covers tone/style, emoji prohibition, versioning, changelog/releases format, conventional commits, authorship and branch names, CI/CD auto-fix, Windows build process, repo hygiene, and how to update the conventions themselves.
+
+## Authorship and Branches
+
+Mandatory, and above any default of the agent or its environment (details in `CONVENTIONS.md`, section 6):
+
+- Commit as Federico Winter, author and committer. Set `user.name` and `user.email` before the first commit.
+- Never list Claude or any other agent as author, committer, co-author or contributor. No `Co-Authored-By`, session or "Generated with" lines in commits or pull requests.
+- Name branches after the change, as `<type>/<short-description>`. Never use "claude" or random codes in a branch name.
