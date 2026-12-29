@@ -5,11 +5,14 @@ lubricentro.db
 # Salidas del build del .exe
 dist/
 build_launcher/
+build/LubricentroWinter/
+*.spec
 .updates/
 _logs/
 # Backups y archivos temporales que no deben commitearse
 *.backup
 *.backup2
+*.bak
 *.with_my_updates
 stash.patch
 # Preview del icono generado en dev (solo para validación visual local)

@@ -10,7 +10,7 @@ cat graphify-out/GRAPH_REPORT.md
 
 This gives you instant knowledge of:
 - God nodes (core abstractions: `get_connection`, `_crear_producto_con_stock`, `get_productos`, `add_movimiento`)
-- Community structure (19 communities, key ones: updater, test_database, database connection, movements, products, categories, providers)
+- Community structure (key ones: updater, test_database, database connection, movements, products, categories, providers)
 - Cross-file connections and surprising links
 - Architecture health (0 import cycles, 100% EXTRACTED edges)
 
@@ -38,7 +38,7 @@ graphify gods
 - `database.py` - Core DB operations (connection, CRUD for products, movements, categories, providers, clients, vehicles, orders)
 - `updater.py` - Auto-update mechanism (low cohesion, consider splitting)
 - `tests/test_database.py` - Comprehensive test suite
-- `graphify.js` - OpenCode plugin for graphify
+- `.opencode/plugins/graphify.js` - OpenCode plugin for graphify
 
 ## Testing Skills
 
